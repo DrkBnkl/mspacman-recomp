@@ -14,7 +14,7 @@
 - Real time, 3,700 frames: median 16.66 ms, p99 22 ms, 0 audio dropouts, about 6 ms of computing time per frame.
 
 ## Open
-- The game has not been played through: later worlds, bosses and the ending are missing. Several real controllers have not been tried.
+- The game has not been played through: later worlds, bosses and the ending have not been checked. Several real controllers have not been tried.
 - Saving and loading work on the Mac (see the test pass below). A full or missing card and saving on the Deck are not tested.
 - Standby and wake-up on the Deck are not tested. Frame times there were only measured without a visible picture and only at the start of the game.
 - `dreamcomp/tools/audit.py all`: seven changed engine files are missing from `dreamcomp/docs/engine-changes.md`.
