@@ -203,7 +203,7 @@ twice, each on the path network. Easy to miss: the starting section has exactly 
 (41 + 43) each consist of two mazes without a connection in the path network. Actually eaten by the test character: the first 96.
 
 ## Comparison with the PlayStation version
-Read on 2026-12-22 from `Ms. Pac-Man Maze Madness (EU).chd` (SCES-03085, PAL). Only files were compared, the PS game was not run;
+Read on 2026-12-22 from the European PlayStation version (SCES-03085, PAL). Only files were compared, the PS game was not run;
 frame rate and loading times were not measured. Result: the Dreamcast remains the right base.
 - Picture: PS 512x240 (values in the program code), Dreamcast 640x480. Textures: directories with the sizes are mostly the same in samples.
 - Videos: the same 12, both 320x240 at 15 frames/s, less strongly compressed on the Dreamcast.
