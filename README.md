@@ -82,7 +82,8 @@ Controllers work too.
 
 ## Your own music
 
-No music is included. You can replace the CD music with your own FLAC files (16 bit, 44.1 kHz, stereo):
+The game plays its original music from your disc image. Optionally, you can replace it with your own FLAC files;
+none are included. The files must be 16 bit, 44.1 kHz, stereo:
 
 - Name them `trackNN.flac`, where NN is the number of the CD track. The songs are tracks 4 to 18; see the
   [track table](docs/PLAN.md#cd-music-measured).
