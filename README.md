@@ -1,32 +1,157 @@
-# Ms. Pac-Man Maze Madness: static recompilation for macOS, Steam Deck and Windows
+# Ms. Pac-Man Maze Madness: native port for macOS, Steam Deck and Windows
 
-A native port of the Dreamcast game *Ms. Pac-Man Maze Madness* (USA, T1404N), made with
-[dreamcomp](https://github.com/cherryduck/dreamcomp): the game's SH-4 code is translated to native machine
-code; dreamcomp's runtime stands in for the graphics chip, the sound chip and the disc drive.
+An unofficial port of the Dreamcast game *Ms. Pac-Man Maze Madness* that runs as a normal program, with
+widescreen, higher resolution, random mazes and more.
+
+> **You need your own copy of the game to play.** The downloads contain no game code, graphics, sound or music.
+> Without a disc image of the **USA Dreamcast version (T1404N)** the program does not start the game.
+> See [What you need](#what-you-need).
+
+- [What is new compared with the Dreamcast](#what-is-new-compared-with-the-dreamcast)
+- [What you need](#what-you-need)
+- [Installing and starting](#installing-and-starting)
+- [Known limits](#known-limits)
+- [Controls](#controls)
+- [Your own music](#your-own-music)
+- [How it works](#how-it-works)
+- [Building it yourself](#building-it-yourself)
+
+## What is new compared with the Dreamcast
+
+Everything here can be changed in the menu (Esc). **Play all original** switches all of it off at once, and
+F3 shows the original view while you play.
+
+### Picture
+
+- **Real widescreen:** you see more of the world at the sides, nothing is stretched. The picture follows the
+  shape of the window, from 4:3 to 32:9. On by default; "Original" gives 4:3.
+- **Higher resolution:** a multiple of the console's 640×480. The default is 2x.
+- **In-between frames** for displays with 120 Hz or more. The game itself always runs at 60.
+- **Miniature and Toy look:** shows the world like a small model on a table, in four strengths.
+- **Screen effects:** scanlines, VGA monitor, Trinitron, television, arcade, video cable, handheld, black and
+  white; also curved glass and a TV or arcade cabinet frame.
+
+### New ways to play
+
+- **Random levels:** 12 variants with moved dots and closed paths. Every dot can still be reached.
+- **New mazes** (experimental): 12 variants that replace the main maze with a completely new one, in worlds
+  built from plain blocks. Only a small part of the game's mazes is affected; the others stay as they are.
+- **Play as Pac-Man** instead of Ms. Pac-Man. Films, voices and menu pictures still show her.
+
+### Help and cheats
+
+- Half damage, or energy that slowly recovers
+- Endless energy, endless lives, all levels open
+
+These are off by default, as are the random levels, new mazes and Pac-Man.
+
+### Sound
+
+- **Softer sound effects**, which also no longer pile up on top of each other. On by default.
+- **Your own music:** replace the disc's songs with your own files, see [Your own music](#your-own-music).
+
+## What you need
+
+### 1. The game
+
+| | |
+|---|---|
+| Version | *Ms. Pac-Man Maze Madness*, **Dreamcast, USA**, product number **T1404N**, V1.000 |
+| Form | A disc image of your own copy as **`.chd`**, **`.gdi`** or **`.cue`** with all files that belong to it. Tested with `.chd`. |
+| Does not work | Releases from other regions, and the versions for PlayStation or Nintendo 64 |
+
+The program checks the image when you choose it and tells you if it is the wrong version. What counts is the
+program file `1ST_READ.BIN` on the disc, with the SHA-1 `b7aa7007cb4646f0fdb9d779f1acf8a082e93ce9`.
+
+This project does not provide disc images and does not say where to get them. Please do not ask for them.
+
+### 2. A computer that fits
+
+| System | Requirements | Tested |
+|---|---|---|
+| **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
+| **Steam Deck** | SteamOS with glibc 2.38 or later | An earlier version was played on a Deck; 0.2.0 only in a container |
+| **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.38 or later | Only in a container |
+| **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
+
+### What you do not need
+
+- No Dreamcast, no BIOS files and no emulator.
+- No tools and no building: that is only for people who want to change the program.
+- No music files: the game plays its original music from your disc image.
+
+## Installing and starting
+
+Download the package for your system from the
+[releases page](https://github.com/DrkBnkl/mspacman-recomp/releases) and unpack it.
+
+| System | File | Start |
+|---|---|---|
+| macOS | `MsPacMan-macOS-AppleSilicon.zip` | `Ms. Pac-Man Maze Madness.app` |
+| Steam Deck, Linux | `MsPacMan-Linux-SteamDeck.tar.gz` | `start.sh` |
+| Windows | `MsPacMan-Windows.zip` | `mspacman.exe` |
+
+1. Start the program. It is not signed by a registered developer, so the system may block it the first time:
+   - macOS: System Settings > Privacy & Security > "Open Anyway"
+   - Windows: "More info" > "Run anyway"
+2. Choose your disc image in the start window. The program checks it and remembers it.
+3. Start the game. Each start takes a few seconds (about two on an M1), because the program first translates the
+   game from your disc image.
+
+**Steam Deck:** unpack the package in desktop mode and add `start.sh` to Steam as a non-Steam game. If your `.chd`
+lies next to `start.sh`, the game starts directly, without the start window.
+
+Settings and saved games are kept here:
+
+- macOS: `~/Library/Application Support/dreamcomp/mspacman/`
+- Steam Deck, Linux: `~/.config/dreamcomp/mspacman/`
+- Windows: `%APPDATA%\dreamcomp\mspacman\`
+
+## Known limits
+
+- **Nobody has played this port through to the end yet.** The later worlds were only checked in parts, the bosses and
+  the ending not at all.
+- Saving works on the Mac. On the Steam Deck, saving and standby are not tested.
+- Multiplayer with several real controllers is not tested.
+- The background of the title screen ends at the sides in widescreen, clearly visible at 21:9.
+
+Test results and open points in detail: [docs/FINDINGS.md](docs/FINDINGS.md).
+
+## Controls
+
+Keyboard: arrow keys, Z X A S = A B X Y, Enter = Start, Esc = menu, F3 = original view, F10 = frame rate.
+Controllers work too.
+
+## Your own music
+
+The game plays its original music from your disc image. Optionally, you can replace it with your own FLAC files;
+none are included. The files must be 16 bit, 44.1 kHz, stereo:
+
+- Name them `trackNN.flac`, where NN is the number of the CD track. The songs are tracks 4 to 18; see the
+  [track table](docs/PLAN.md#cd-music-measured).
+- The optional tag `LOOPSTART` sets the point, in samples, to which the music jumps back when it repeats.
+- Put them in a folder `music/` next to the program or in the settings folder
+  (macOS: `~/Library/Application Support/dreamcomp/mspacman/`, Linux: `~/.config/dreamcomp/mspacman/`,
+  Windows: `%APPDATA%\dreamcomp\mspacman\`).
+  If both exist, the one next to the program is used.
+- If `dist-music/trackNN.flac` files exist in the project folder, the packaging scripts add them to the package.
+
+In the menu under Sound, the replacement music is the choice called "Soft". It is the default; songs without a
+file of their own keep playing from the disc.
+
+## How it works
+
+The port is a static recompilation made with [dreamcomp](https://github.com/cherryduck/dreamcomp): the game's SH-4
+code is translated to native machine code; dreamcomp's runtime stands in for the graphics chip, the sound chip and
+the disc drive.
 
 The translation runs on your computer. At every start the program reads the game's code from your own disc
-image, translates all of it and compiles it in memory; nothing is written to disk. This takes about two seconds
-on an M1 Mac, before the game window opens.
+image, translates all of it and compiles it in memory; nothing of it is written to disk.
 
-**This repository contains no game data**: no code, graphics or audio of the game. You need your own copy of
-the disc (USA, T1404N) as an image to play. Building needs no disc, and the built programs contain no game code
-or game data either.
+## Building it yourself
 
-## What it adds
-
-- Widescreen that shows more of the world instead of stretching it. The picture follows the shape of the
-  window (16:10, 16:9, up to 32:9); the menu entry Aspect also offers 4:3.
-- Optional helps and extras: half damage, recovering energy, endless energy or lives, all levels open,
-  random levels, new mazes, playing as Pac-Man.
-- Optional looks and screen effects, softer sound effects, your own music.
-- One switch, "Play all original", that turns all of this off again.
-
-The game has not been played through to the end with this port. What was tested and what is still open is
-in [docs/FINDINGS.md](docs/FINDINGS.md).
-
-## Building
-
-Builds run on a Mac with Apple silicon.
+Only needed if you want to change the program. Builds run on a Mac with Apple silicon.
+Building needs no disc, and the built programs contain no game code or game data.
 
 1. Install the tools:
 
@@ -74,27 +199,6 @@ file. Once beforehand, in desktop mode on the Deck, set a password with `passwd`
 Runs all checks on the Mac, in a few minutes after the first build. Without an argument it looks for
 `Ms Pac-Man Maze Madness (US).chd` in the project folder. If the image or the unpacked levels (see
 [Random levels](docs/FINDINGS.md#random-levels-in-the-3d-worlds)) are missing, the checks that need them are skipped.
-
-## Controls
-
-Keyboard: arrow keys, Z X A S = A B X Y, Enter = Start, Esc = menu, F3 = original view, F10 = frame rate.
-Controllers work too.
-
-## Your own music
-
-The game plays its original music from your disc image. Optionally, you can replace it with your own FLAC files;
-none are included. The files must be 16 bit, 44.1 kHz, stereo:
-
-- Name them `trackNN.flac`, where NN is the number of the CD track. The songs are tracks 4 to 18; see the
-  [track table](docs/PLAN.md#cd-music-measured).
-- The optional tag `LOOPSTART` sets the point, in samples, to which the music jumps back when it repeats.
-- Put them in a folder `music/` next to the program or in the settings folder
-  (macOS: `~/Library/Application Support/dreamcomp/mspacman/`, Linux: `~/.config/dreamcomp/mspacman/`,
-  Windows: `%APPDATA%\dreamcomp\mspacman\`).
-  If both exist, the one next to the program is used.
-- If `dist-music/trackNN.flac` files exist in the project folder, the packaging scripts add them to the package.
-
-In the menu under Sound, the replacement music is the choice called "Soft".
 
 ## Documentation
 
