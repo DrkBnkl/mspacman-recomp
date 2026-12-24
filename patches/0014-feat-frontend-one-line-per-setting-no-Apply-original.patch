@@ -1,0 +1,1178 @@
+From 92dae06faa32d40ee6f7efa209d0475a1ad6d722 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:46:45 +0100
+Subject: [PATCH 14/21] feat(frontend): one line per setting, no Apply;
+ original view button; music off
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md              |  35 ++--
+ frontend/dreamcomp.rcss       |  67 ++-----
+ include/dreamcomp/frontend.h  |   3 +
+ src/core.cpp                  |  78 +++++++--
+ src/frontend/launcher_model.h |   3 +-
+ src/frontend/menu_ui.cpp      | 317 +++++++++++++++++-----------------
+ src/frontend/menu_ui.h        |  27 +--
+ src/frontend/overlay.cpp      |   9 +
+ 8 files changed, 286 insertions(+), 253 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 5b4166a..b6d1d8b 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -7,7 +7,7 @@ style, reproduced in dreamcomp's own RML/RCSS; none of RecompFrontend's files ar
+ | Part | Where | What |
+ |---|---|---|
+ | Launcher | its own window before the game (SDL_Renderer) | banded backdrop (or the port's art), title, centred list: **Load Game** (→ **Start Game** once a verified disc is loaded), **Controls**, **Settings**, **Mods**, **Quit**; disc status in one line under the list; version bottom-left |
+-| Settings panel | over the launcher, and **in game over the running game** (rendered at window size, blended on the GPU) | large translucent modal: tabs **General / Controls / Graphics / Sound / Mods**, **Quit Game** (asks "Quit Soulcalibur?", Cancel focused) and **×** top right; option rows left, the focused/hovered option's description right; prompts and **Apply** at the bottom |
++| Settings panel | over the launcher, and **in game over the running game** (rendered at window size, blended on the GPU) | large translucent modal: tabs **Graphics / Sound / Game / Controls / Mods**, **Quit Game** (asks "Quit Soulcalibur?", Cancel focused) and **×** top right; option rows left, the focused/hovered option's description right; prompts at the bottom |
+ 
+ ## Using it
+ 
+@@ -39,7 +39,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ 
+ | Tab | Rows | Applies in game |
+ |---|---|---|
+-| General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
++| Game (`settings/general`) | Original view (what its button switches, below), Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+ | Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+@@ -49,20 +49,25 @@ own shape (between 4:3 and `PortInfo::max_aspect`; bars only outside that range)
+ fullscreen rebuilds the render target at the new shape once the window has held it for 15 frames
+ (`Core::follow_window`, `HostControls::set_render_aspect`). There is no stretch or crop mode any
+ more. Older settings values read as: `4:3` -> original, any other ratio -> expanded.
+-| Sound | Master volume, Music (new / original) and Music volume with `PortInfo::music_folder`, Sound effects (soft / original) and Effects volume with `PortInfo::effects_stream`, Loud sounds (Original = the console's hard clipping / Softened = `--soft-clip`) | live |
++| Sound | Master volume, Music (off / original / new) and Music volume with `PortInfo::music_folder`, Sound effects (soft / original) and Effects volume with `PortInfo::effects_stream`, Loud sounds (Original = the console's hard clipping / Softened = `--soft-clip`) | live |
+ | Mods | Texture pack, Open texture folder, Dump textures, mods list (on/off, ▲▼ order, first wins), Open mods folder | next start |
+ 
+-Option rows copy RecompFrontend's radio rows: the name, then every choice in a row; the selected
+-one white and underlined, the others dim, unavailable ones greyed out (aspect ratios beyond
+-`PortInfo::max_aspect`; HUD layout while the HUD fix is off or the picture is 4:3). Up/down moves to
+-the nearest row, onto its selected choice.
++A setting is one line: its name, and the current choice between two arrows, with a pip for each
++choice. Up/down moves from setting to setting, left/right changes the value and stops at the ends;
++A, Enter or a click goes round. Unavailable rows are dim and skipped.
+ 
+-**Values take effect on Apply.** There is no discard: closing the panel keeps unapplied edits,
+-marked with a dot and "Not applied yet", for next time. In game, rows that only take effect at the
++**A change takes effect and is saved by itself**, 200 ms after the last one (`MenuUi::changed`), so
++stepping through resolutions or holding a slider does not rebuild for each value. In game, rows that only take effect at the
+ next start carry a *Next start* badge and say so in the description. Loading a disc is an action,
+ not a setting: a verified disc is remembered at once; a wrong release or unreadable image is
+ explained in a message and not kept.
+ 
++**Original view.** F3 or a pad's right stick, pushed in while playing, shows the game as the console
++did: look, scanlines, 4:3 and 1x resolution, and with `original_view = all` (the default; `picture`
++leaves the sound alone) the disc's music, the original effects and clipping. Pressed again, or when a
++setting is changed in the menu, the player's settings are back; they are never overwritten
++(`in_effect` in `src/core.cpp`).
++
+ ### Controls tab
+ 
+ Copied from the N64 ports' RecompFrontend Controls tab (Wave Race 64 configuration):
+@@ -79,7 +84,7 @@ no glyph for shows its name. Click a box (or Enter / A on it): it turns red and
+ (keyboard profile) or button / stick direction past half travel (controller profile) is bound;
+ Escape, a pad's Select, or a click elsewhere cancels. Changes are written to the bindings file at
+ once (the engine's per-user `bindings.txt`, or `--bindings`) and the running game reloads it
+-(`HostControls::reload_bindings`). No Apply, as in RecompFrontend. Bindings are per device type, not
++(`HostControls::reload_bindings`). Bindings are per device type, not
+ per player: every controller uses the controller profile. The menu keys (Escape / Select) are fixed.
+ The engine's own binding screen is no longer reachable from F1 (the HUD editor took the key);
+ the Controls tab covers everything it did.
+@@ -89,12 +94,12 @@ the Controls tab covers everything it did.
+ | Action | Keyboard | Gamepad | Mouse |
+ |---|---|---|---|
+ | Move | arrows | d-pad / left stick (repeats) | hover (moves the description) |
+-| Choose an option | ← → between the choices, Enter selects | d-pad ← →, A selects | click the choice (greyed ones are unavailable) |
++| Change a value | ← →, Enter goes round | d-pad ← →, A goes round | click an arrow or the row |
+ | Slider | ← → on the row | d-pad ← → | click on the bar |
+ | Activate | Enter / Space | A | click |
+ | Close / back / cancel | Esc / Backspace | B (in game also Select) | × |
+ | Tabs | Q / E | LB / RB | click |
+-| Apply | Enter on the button | X from any row, or down past the last row and A | click |
++| Original view on/off (while playing) | F3 | right stick pushed in | — |
+ | Start Game (launcher) | — | Start | — |
+ 
+ Focus moves by the frontend's own spatial search (RmlUi's `nav: auto` does not cross scroll
+@@ -102,7 +107,7 @@ containers) in regions: launcher list; panel tab bar, rows, footer; dialog butto
+ 
+ ## Settings keys
+ 
+-`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `volume`, `music` (`new`/`original`), `music_volume`, `effects` (`soft`/`original`), `effects_volume`, `clip`, `hud_fix`,
++`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `volume`, `music` (`off`/`original`/`new`), `original_view` (`all`/`picture`), `music_volume`, `effects` (`soft`/`original`), `effects_volume`, `clip`, `hud_fix`,
+ `hud_layout`, `texture_pack`, `dump_textures`, `mods` (ARCHITECTURE.md § Settings).
+ 
+ ## How it is built
+@@ -126,7 +131,7 @@ a third thread of its own: RmlUi input, layout and rasterising (10-15 ms per red
+ run there, so navigating the menu never costs the game a frame. The game thread only queues events
+ (`Overlay::on_event`, deciding by event type whether the menu takes them), picks up the newest
+ finished image (`render_window`, `draw` for test screenshots) and runs what the menu asks of the
+-game -- Apply (`OverlayContext::applied`), Quit, the binding screen, reloading bindings -- at its
++game -- a changed setting (`OverlayContext::applied`), Quit, the binding screen, reloading bindings -- at its
+ next vblank or present. `Settings` has a lock for the two threads.
+ 
+ **Cost while open** (Iris Xe): the panel is blended over the game on the GPU and redrawn on the
+@@ -140,7 +145,7 @@ over 20 ms 48 -> 4 after moving RmlUi off the game thread (the rest: first open,
+ | Variable | Where | Effect |
+ |---|---|---|
+ | `DREAMCOMP_LAUNCHER_KEYS="down,enter,pad:a,click:<id>,shot:<png>,..."` | launcher window | scripted input through the real handlers, 150 ms apart; quits 1.5 s after the last |
+-| `DREAMCOMP_OVERLAY_KEYS="@FRAME,esc,wait,shot:<png>,pad:rb,click:<id>,drag:<id>:<dx>:<dy>,space,..."` | in game | from guest frame FRAME, pushes SDL events into the window's queue (same path as real input); `shot:` writes the composited frame; `select:<id>:<value>` sets a dropdown as if chosen (HUD list `sel-N`); keys include `f1`, `f2`; `drag:` presses 20 px inside the element's top-left corner and releases dx, dy context pixels away (the HUD editor's panel: `drag:panel:600:-250`). Note: a `shot:` right after a click once showed a different 3D frame than later shots of the same pause (test path only; unexplained) |
++| `DREAMCOMP_OVERLAY_KEYS="@FRAME,esc,wait,shot:<png>,pad:rb,click:<id>,drag:<id>:<dx>:<dy>,space,..."` | in game | from guest frame FRAME, pushes SDL events into the window's queue (same path as real input); `shot:` writes the composited frame; `select:<id>:<value>` sets a dropdown as if chosen (HUD list `sel-N`); keys include `f1`, `f2`, `f3`, `pad:r3`; `drag:` presses 20 px inside the element's top-left corner and releases dx, dy context pixels away (the HUD editor's panel: `drag:panel:600:-250`). Note: a `shot:` right after a click once showed a different 3D frame than later shots of the same pause (test path only; unexplained) |
+ | `DREAMCOMP_LAUNCHER_DRAFT="scale=4;mods=a,b"`, `DREAMCOMP_LAUNCHER_PADS="Name;Name"`, `DREAMCOMP_LAUNCHER_FOCUS=<id>` | screenshots | unapplied values, stand-in pads, focus |
+ | `DREAMCOMP_OVERLAY_PROFILE=1` | in game | composite / render times every 2 s |
+ 
+diff --git a/frontend/dreamcomp.rcss b/frontend/dreamcomp.rcss
+index fbdb217..7ae566a 100644
+--- a/frontend/dreamcomp.rcss
++++ b/frontend/dreamcomp.rcss
+@@ -242,7 +242,7 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ }
+ .prow.focusable:hover { background-color: rgba(255, 255, 255, 10); }
+ .prow:focus, .prow.focusable:focus {
+-	background-color: rgba(79, 179, 255, 26);
++	background-color: rgba(79, 179, 255, 48);
+ 	border-left-color: #4fb3ff;
+ }
+ .plabel {
+@@ -251,7 +251,6 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ 	letter-spacing: 1dp;
+ 	color: #dfe5ef;
+ }
+-.prow.pending .plabel { color: #8fd0ff; }
+ .prow.dim .plabel { color: #5d6880; }
+ .pvalue {
+ 	flex: 0 0 auto;
+@@ -263,9 +262,22 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ }
+ .val {
+ 	display: block;
+-	min-width: 200dp;
++	width: 210dp;
+ 	text-align: center;
++	line-height: 1.2;
+ }
++.pips { height: 7dp; line-height: 7dp; font-size: 7dp; margin-top: 3dp; }
++.pip {
++	display: inline-block;
++	width: 14dp;
++	height: 3dp;
++	margin: 0 2dp;
++	border-radius: 2dp;
++	background-color: #333d52;
++}
++.pip.on { background-color: #aeb8ca; }
++.prow:focus .pip.on { background-color: #4fb3ff; }
++.prow.dim .val { color: #5d6880; }
+ .chev {
+ 	display: block;
+ 	width: 32dp;
+@@ -278,15 +290,7 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ }
+ .chev:hover { background-color: #2a3242; color: #ffffff; }
+ .prow:focus .chev { color: #4fb3ff; }
+-.pend {
+-	display: block;
+-	width: 9dp;
+-	height: 9dp;
+-	margin-left: 14dp;
+-	border-radius: 5dp;
+-	background-color: transparent;
+-}
+-.prow.pending .pend { background-color: #4fb3ff; }
++.chev.end, .prow:focus .chev.end { color: rgba(93, 104, 128, 70); }
+ .badge {
+ 	margin-left: 10dp;
+ 	padding: 1dp 7dp;
+@@ -298,12 +302,12 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ 	color: #aeb8ca;
+ }
+ .psection {
+-	margin: 18dp 0 6dp 29dp;
++	margin: 14dp 0 4dp 29dp;
+ 	font-size: 13dp;
+ 	font-weight: 600;
+ 	letter-spacing: 2dp;
+ 	text-transform: uppercase;
+-	color: #5d6880;
++	color: #8f9bb2;
+ }
+ .pnote {
+ 	margin: 6dp 29dp;
+@@ -461,41 +465,6 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ }
+ .button:hover { background-color: rgba(255, 255, 255, 12); }
+ .button:focus { border-color: #4fb3ff; background-color: rgba(79, 179, 255, 30); color: #ffffff; }
+-.button.attention { border-color: #4fb3ff; color: #8fd0ff; }
+-
+-/* ---- option rows (RecompFrontend's radio: every choice visible, the selected one underlined) - */
+-.orow {
+-	padding: 12dp 18dp 14dp 26dp;
+-	border-left: 3dp transparent;
+-}
+-.orow:hover { background-color: rgba(255, 255, 255, 6); }
+-.oname {
+-	display: block;
+-	font-size: 21dp;
+-	font-weight: bold;
+-	letter-spacing: 1dp;
+-	color: #dfe5ef;
+-	margin-bottom: 4dp;
+-}
+-.orow.pending .oname { color: #8fd0ff; }
+-.orow.pending .pend { background-color: #4fb3ff; }
+-.orow .pend { display: inline-block; margin-left: 12dp; margin-bottom: 3dp; }
+-.oopts { display: flex; flex-direction: row; flex-wrap: wrap; }
+-.opt {
+-	padding: 6dp 2dp 4dp 2dp;
+-	margin-right: 22dp;
+-	font-size: 16dp;
+-	font-weight: bold;
+-	letter-spacing: 2dp;
+-	text-transform: uppercase;
+-	color: rgba(255, 255, 255, 153);
+-	border-bottom: 2dp transparent;
+-}
+-.opt:hover { color: rgba(255, 255, 255, 204); }
+-.opt.sel { color: #ffffff; border-bottom-color: #f2f2f2; }
+-.opt:focus { color: #ffffff; border-bottom-color: #f79e08; }
+-.opt.sel:focus { border-bottom-color: #ffd794; }
+-.opt.off { color: rgba(255, 255, 255, 50); cursor: arrow; }
+ 
+ /* ---- controls (the N64 recomp layout: player cards, then two slots per input) ---------------- */
+ #pbody.wide #pdesc { display: none; }
+diff --git a/include/dreamcomp/frontend.h b/include/dreamcomp/frontend.h
+index e53daf0..63b45ba 100644
+--- a/include/dreamcomp/frontend.h
++++ b/include/dreamcomp/frontend.h
+@@ -89,6 +89,9 @@ struct OverlayContext {
+     std::function<void(const hud::Box&, const std::string&)> hud_set;
+ };
+ 
++// The original view's button, just pressed: F3, or a pad's right stick pushed in (an SDL_Event).
++bool is_original_view_button(const void* sdl_event);
++
+ class Overlay {
+ public:
+     explicit Overlay(const OverlayContext& ctx);
+diff --git a/src/core.cpp b/src/core.cpp
+index 4b4da9c..4145bcb 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -15,6 +15,7 @@
+ // Settings it turns into engine flags: texture_pack, dump_textures (docs/TEXTURE-PACKS.md),
+ // rumble (--rumble), mods (--mod, docs/MODS.md), aspect, fullscreen, scale.
+ #include <atomic>
++#include <map>
+ #include <mutex>
+ #include <algorithm>
+ #include <cmath>
+@@ -118,6 +119,30 @@ void drop_flag(std::vector<std::string>& a, const char* f, bool takes_value) {
+     }
+ }
+ 
++// The original view (F3, or a pad's right stick pushed in): the game as the console showed it, for
++// as long as it is on. Never saved; the player's settings stay as they are.
++std::atomic<bool> g_original_view{false};
++
++// The setting in effect: the player's, or the console's while the original view is on.
++std::string in_effect(const std::string& key, const std::string& def) {
++    static const std::map<std::string, std::string> picture = {
++        {"look", "original"}, {"scanlines", "off"}, {"aspect", "original"}, {"scale", "1"}};
++    static const std::map<std::string, std::string> sound = {
++        {"music", "original"}, {"effects", "original"}, {"clip", "hard"}};
++    if (g_original_view.load(std::memory_order_relaxed)) {
++        if (const auto it = picture.find(key); it != picture.end())
++            return it->second;
++        if (const auto it = sound.find(key);
++            it != sound.end() && g_settings.get("original_view", "all") != "picture")
++            return it->second;
++    }
++    return g_settings.get(key, def);
++}
++
++int music_level() {
++    return in_effect("music", "new") == "off" ? 0 : std::clamp(g_settings.get_int("music_volume", 100), 0, 100);
++}
++
+ // `rumble` (0-100, default 100) -> --rumble N; `volume` (0-100) -> --volume N; `mods = a,b` -> --mod <config dir>/mods/a ...
+ // (first wins, docs/MODS.md). A flag the user passed wins over the setting.
+ void add_input_and_mod_flags(std::vector<std::string>& args,
+@@ -148,9 +173,10 @@ void add_input_and_mod_flags(std::vector<std::string>& args,
+             args.push_back("--soft-effects");
+     }
+     for (const auto& [flag, key] : {std::pair{"--music-volume", "music_volume"}, {"--effects-volume", "effects_volume"}})
+-        if (!has_flag(args, flag) && g_settings.get_int(key, 100) != 100) {
++        if (const int level = std::string(key) == "music_volume" ? music_level() : std::clamp(g_settings.get_int(key, 100), 0, 100);
++            !has_flag(args, flag) && level != 100) {
+             args.push_back(flag);
+-            args.push_back(std::to_string(std::clamp(g_settings.get_int(key, 100), 0, 100)));
++            args.push_back(std::to_string(level));
+         }
+     if (!has_flag(args, "--soft-clip") && g_settings.get("clip", "hard") == "soft")
+         args.push_back("--soft-clip");
+@@ -221,7 +247,7 @@ float parse_aspect(const std::string& s) {
+ bool expanded_aspect() {
+     if (!g_port || !g_port->widescreen)
+         return false;
+-    const std::string a = g_settings.get("aspect", "expanded");
++    const std::string a = in_effect("aspect", "expanded");
+     if (a == "original" || a == "4:3")
+         return false;
+     if (g_settings.get("aspect").empty() && !g_settings.get("widescreen").empty())
+@@ -532,19 +558,22 @@ public:
+         if (!g_port || !g_port->widescreen)
+             return;
+         auto& hc = dream::host::host_controls();
+-        const float want = expanded_aspect()
++        const bool expanded = expanded_aspect();
++        const bool chosen = expanded != was_expanded_;  // the setting, not the window: at once
++        was_expanded_ = expanded;
++        const float want = expanded
+                                ? expanded_target(hc.window_aspect ? hc.window_aspect() : 0.0f)
+                                : 4.0f / 3.0f;
+         if (std::fabs(want - g_aspect_now) < 0.005f) {
+             settle_ = 0;
+             return;
+         }
+-        if (std::fabs(want - settle_aspect_) > 0.002f) {
++        if (!chosen && std::fabs(want - settle_aspect_) > 0.002f) {
+             settle_aspect_ = want;
+             settle_ = 0;
+             return;
+         }
+-        if (++settle_ < 15)
++        if (!chosen && ++settle_ < 15)
+             return;
+         settle_ = 0;
+         g_aspect_now = want;
+@@ -749,7 +778,11 @@ public:
+             oc.max_scale = kMaxScale;
+             oc.default_scale = kDefaultScale;
+ #endif
+-            oc.applied = [this] { apply_live(); };
++            oc.applied = [this] {
++                g_original_view = false;  // a changed setting shows at once
++                apply_live();
++                launch_dirty_ = false;  // the file now holds what is in effect
++            };
+             // The F1 HUD editor (src/frontend/hud_editor.cpp). hud_edit and hud_save are run on
+             // the game thread by the overlay (posted), the snapshot is handed over under a mutex.
+             oc.hud_watch = [this](bool on) { hud_watch_ = on; };
+@@ -772,7 +805,16 @@ public:
+ #endif
+     }
+ #ifdef DREAMCOMP_WITH_FRONTEND
+-    bool on_event(const void* ev) override { return overlay_ && overlay_->on_event(ev); }
++    bool on_event(const void* ev) override {
++        if (overlay_ && overlay_->on_event(ev))
++            return true;
++        if (overlay_open() || !frontend::is_original_view_button(ev))
++            return false;
++        g_original_view = !g_original_view;
++        std::printf("dreamcomp: original view %s\n", g_original_view ? "on" : "off");
++        apply_live();
++        return true;
++    }
+     bool overlay_open() override { return overlay_ && overlay_->is_open(); }
+     // The HUD editor's pause (P key / Pause button): the game holds at its vblank and the last
+     // frame is redrawn with each HUD change (host_ext.h guest_paused).
+@@ -798,7 +840,7 @@ public:
+     }
+ #endif
+ 
+-    // After Apply in the in-game menu: what can change without a restart does so now (fit, HUD,
++    // After a change in the in-game menu, or the original view's button: what can change without a restart does so now (fit, HUD,
+     // rumble, fullscreen). Everything else is marked "Next start" in the menu.
+     void apply_live() {
+         // Always on: a widened picture never stretches the HUD (Daniel's rule).
+@@ -818,22 +860,23 @@ public:
+             hc.set_volume(static_cast<float>(std::clamp(g_settings.get_int("volume", 100), 0, 100)) /
+                           100.0f);
+         if (hc.set_soft_clip)
+-            hc.set_soft_clip(g_settings.get("clip", "hard") == "soft");
++            hc.set_soft_clip(in_effect("clip", "hard") == "soft");
+         if (hc.set_music_volume)
+-            hc.set_music_volume(g_settings.get_int("music_volume", 100));
++            hc.set_music_volume(music_level());
+         if (hc.set_effects_volume)
+             hc.set_effects_volume(g_settings.get_int("effects_volume", 100));
+         if (hc.set_new_music)
+-            hc.set_new_music(g_settings.get("music", "new") != "original");
++            hc.set_new_music(in_effect("music", "new") != "original");
+         if (hc.set_soft_effects)
+-            hc.set_soft_effects(g_settings.get("effects", "soft") == "soft");
++            hc.set_soft_effects(in_effect("effects", "soft") == "soft");
+         // Resolution: the render target is rebuilt at the next vblank (no restart).
+         if (hc.set_render_scale)
+-            hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", kDefaultScale), 1, kMaxScale)));
++            hc.set_render_scale(static_cast<unsigned>(
++                std::clamp(std::atoi(in_effect("scale", std::to_string(kDefaultScale)).c_str()), 1, kMaxScale)));
++        follow_window();
+         if (hc.set_fullscreen && hc.fullscreen &&
+             hc.fullscreen() != g_settings.get_bool("fullscreen", false))
+             hc.set_fullscreen(g_settings.get_bool("fullscreen", false));
+-        launch_dirty_ = false;  // the file now holds what is in effect
+         std::printf("dreamcomp: applied in game: aspect %s, hud %s/%s, rumble %d%%, fullscreen %s\n",
+                     expanded_aspect() ? "expanded" : "original", hud_fix_ ? "on" : "off",
+                     hud_edges_ ? "edges" : "center", g_settings.get_int("rumble", 100),
+@@ -866,11 +909,11 @@ private:
+         o.fit = dream::render::vk::PresentOptions::Fit::Letterbox;
+         // The render target already has the picture's shape: show it as is.
+         o.display_aspect = 0.0f;
+-        const std::string lines = g_settings.get("scanlines", "off");
++        const std::string lines = in_effect("scanlines", "off");
+         o.scanlines = lines == "light" ? 0.3f : lines == "medium" ? 0.5f : lines == "strong" ? 0.75f : 0.0f;
+         using Look = dream::render::LookOptions;
+         Look& look = dream::render::look_options();
+-        const std::string wanted = g_port && g_port->look.enabled ? g_settings.get("look", "original") : "original";
++        const std::string wanted = g_port && g_port->look.enabled ? in_effect("look", "original") : "original";
+         look.mode = wanted == "toy"         ? Look::Mode::Toy
+                     : wanted == "miniature" ? Look::Mode::Miniature
+                                             : Look::Mode::Off;
+@@ -891,6 +934,7 @@ private:
+     bool hud_fix_ = true, hud_edges_ = true;
+     float settle_aspect_ = 0.0f;
+     unsigned settle_ = 0;
++    bool was_expanded_ = false;
+     std::uint64_t hud_corrected_ = 0;
+     std::uint64_t sharpened_ = 0;
+     bool sharp_2d_ = true;
+diff --git a/src/frontend/launcher_model.h b/src/frontend/launcher_model.h
+index 4ab461c..35f0a74 100644
+--- a/src/frontend/launcher_model.h
++++ b/src/frontend/launcher_model.h
+@@ -15,8 +15,7 @@ class Settings;
+ namespace dreamcomp::frontend {
+ 
+ // ---- settings draft ------------------------------------------------------------------------
+-// Daniel's rule: a value changes when the player presses Apply (or Start Game), never on click.
+-// The draft holds what the player picked; `pending(key)` marks rows that differ from the file.
++// Holds what the player changed until MenuUi::apply() hands it on, a moment after the last change.
+ class Draft {
+ public:
+     explicit Draft(Settings& s) : s_(s) {}
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 0e3e3b5..a29e173 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -20,24 +20,23 @@ namespace dreamcomp::frontend {
+ 
+ namespace {
+ 
+-constexpr const char* kTabs[][2] = {{"general", "General"},
+-                                    {"controls", "Controls"},
+-                                    {"graphics", "Graphics"},
++constexpr const char* kTabs[][2] = {{"graphics", "Graphics"},
+                                     {"sound", "Sound"},
++                                    {"general", "Game"},
++                                    {"controls", "Controls"},
+                                     {"mods", "Mods"}};
+ constexpr int kTabCount = 5;
++constexpr int kControlsTab = 3;
+ 
+ // PromptFont code points, the same table RecompFrontend uses (recompinput/src/input_types.cpp):
+ // Xbox-style face buttons, whatever the pad.
+ constexpr const char* kGlyphA = "\xE2\x86\xA7";      // U+21A7
+ constexpr const char* kGlyphB = "\xE2\x86\xA6";      // U+21A6
+-constexpr const char* kGlyphX = "\xE2\x86\xA4";      // U+21A4
+ constexpr const char* kGlyphLB = "\xE2\x86\x98";     // U+2198
+ constexpr const char* kGlyphRB = "\xE2\x86\x99";     // U+2199
+ // PlayStation's (dreamcomp): Cross, Circle, L1, R1
+ constexpr const char* kGlyphCross = "\xE2\x87\xA3";   // U+21E3
+ constexpr const char* kGlyphCircle = "\xE2\x87\xA2";  // U+21E2
+-constexpr const char* kGlyphSquare = "\xE2\x87\xA0";  // U+21E0
+ constexpr const char* kGlyphL1 = "\xE2\x86\xB0";      // U+21B0
+ constexpr const char* kGlyphR1 = "\xE2\x86\xB1";      // U+21B1
+ constexpr const char* kGlyphEnter = "\xE2\x90\xAE";  // U+242E
+@@ -233,6 +232,9 @@ const char* ctl_label(unsigned control) {
+     return "";
+ }
+ 
++std::string section(const char* name) {
++    return std::string("<div class=\"psection\">") + name + "</div>";
++}
+ std::string glyph(const char* g) { return std::string("<span class=\"glyph\">") + g + "</span>"; }
+ std::string keycap(const char* k) { return std::string("<span class=\"key\">") + k + "</span>"; }
+ std::string hint(const std::string& what) { return "<span class=\"hint-text\">" + what + "</span>"; }
+@@ -288,6 +290,10 @@ Rml::Element* nav_search(Rml::Element* region, Rml::Element* from, Rml::Input::K
+     return best;
+ }
+ 
++bool has_original_view(const PortInfo* p) {
++    return p && (p->look.enabled || p->widescreen || p->music_folder || p->effects_stream);
++}
++
+ const char* kAboutText =
+     "A native PC port built with dreamcomp, a framework for Dreamcast recompilation ports: the "
+     "game's SH-4 code is translated ahead of time into C++, and the console's graphics and sound "
+@@ -417,6 +423,7 @@ void MenuUi::open_panel(const std::string& tab) {
+ }
+ 
+ void MenuUi::close_panel() {
++    apply();
+     if (modal_open_ && modal_.confirm_quit) {
+         modal_open_ = false;
+         dirty_ = true;
+@@ -508,76 +515,58 @@ std::string MenuUi::name_html(const std::string& key, const std::string& name, b
+     return s;
+ }
+ 
+-std::string MenuUi::row_cycle(const std::string& key, const std::string& name,
+-                              const std::string& value, const std::string& help, bool live) {
+-    const std::string id = "r-" + key;
+-    descs_[id] = {name, help, live};
+-    return "<div id=\"" + id + "\" class=\"prow focusable" + (draft_.pending(key) ? " pending" : "") +
+-           "\" act=\"cycle:" + key + "\"><div class=\"plabel\">" + name_html(key, name, live) +
+-           "</div><div class=\"pvalue\"><span class=\"chev\" act=\"prev:" + key +
+-           "\">\xE2\x80\xB9</span><span class=\"val\">" + esc(value) +
+-           "</span><span class=\"chev\" act=\"next:" + key +
+-           "\">\xE2\x80\xBA</span></div><span class=\"pend\"></span></div>";
+-}
+-
+ std::string MenuUi::row_toggle(const std::string& key, const std::string& name, bool on,
+                                const std::string& help, bool live) {
+     const std::string id = "r-" + key;
+     descs_[id] = {name, help, live};
+-    return "<div id=\"" + id + "\" class=\"prow focusable" + (draft_.pending(key) ? " pending" : "") +
++    return "<div id=\"" + id + "\" class=\"prow focusable" + std::string() +
+            "\" act=\"toggle:" + key + "\"><div class=\"plabel\">" + name_html(key, name, live) +
+            "</div><div class=\"pvalue\"><span class=\"switch-label\">" + (on ? "On" : "Off") +
+            "</span><span class=\"switch" + (on ? " on" : "") +
+-           "\"><span class=\"knob\"></span></span></div><span class=\"pend\"></span></div>";
++           "\"><span class=\"knob\"></span></span></div></div>";
+ }
+ 
+ std::string MenuUi::row_radio(const std::string& key, const std::string& name,
+                               const std::vector<Choice>& choices, const std::string& current,
+-                              const std::string& help, bool live,
+-                              const std::vector<bool>& enabled) {
++                              const std::string& help, bool live, bool enabled) {
+     const std::string id = "r-" + key;
+     descs_[id] = {name, help, live};
+-    std::string r = "<div id=\"" + id + "\" class=\"orow" +
+-                    (draft_.pending(key) ? " pending" : "") + "\"><div class=\"oname\">" +
+-                    name_html(key, name, live) + "<span class=\"pend\"></span></div><div "
+-                    "class=\"oopts\">";
+-    for (std::size_t i = 0; i < choices.size(); ++i) {
+-        const bool on = i >= enabled.size() || enabled[i];
+-        const bool sel = choices[i].value == current;
+-        r += "<div id=\"o-" + key + "-" + id_safe(choices[i].value) + "\" class=\"opt" +
+-             (sel ? " sel" : "") + (on ? " focusable" : " off") + "\" act=\"" +
+-             (on ? "set:" + key + "=" + choices[i].value : std::string()) + "\">" +
+-             esc(choices[i].label) + "</div>";
+-    }
+-    return r + "</div></div>";
++    std::size_t at = 0;
++    for (std::size_t i = 0; i < choices.size(); ++i)
++        if (choices[i].value == current)
++            at = i;
++    rows_[key] = {choices, at};
++    std::string pips;
++    for (std::size_t i = 0; i < choices.size(); ++i)
++        pips += std::string("<span class=\"pip") + (i == at ? " on" : "") + "\"></span>";
++    const auto chev = [&](const char* act, const char* sign, bool more) {
++        return std::string("<span class=\"chev") + (more ? "\" act=\"" : " end\" act=\"") +
++               (more ? act + (":" + key) : std::string("none")) + "\">" + sign + "</span>";
++    };
++    return "<div id=\"" + id + "\" class=\"prow" + (enabled ? " focusable" : " dim") + "\" act=\"" +
++           (enabled ? "cycle:" + key : std::string()) + "\"><div class=\"plabel\">" +
++           name_html(key, name, live) + "</div><div class=\"pvalue\">" +
++           chev("prev", "\xE2\x80\xB9", enabled && at > 0) + "<div class=\"val\"><div>" +
++           esc(choices[at].label) + "</div><div class=\"pips\">" + pips + "</div></div>" +
++           chev("next", "\xE2\x80\xBA", enabled && at + 1 < choices.size()) + "</div></div>";
+ }
+ 
+ std::string MenuUi::row_onoff(const std::string& key, const std::string& name, bool on,
+                               const std::string& help, bool live) {
+-    return row_radio(key, name, {{"false", "Off"}, {"true", "On"}}, on ? "true" : "false", help,
+-                     live);
+-}
+-
+-void MenuUi::select(const std::string& key, const std::string& value) {
+-    if (key == "texture_pack")
+-        toggle(key, value == "true" ? 1 : -1);
+-    else
+-        draft_.set(key, value);
+-    want_focus_ = "o-" + key + "-" + id_safe(value);
+-    dirty_ = true;
++    return row_toggle(key, name, on, help, live);
+ }
+ 
+ std::string MenuUi::row_slider(const std::string& key, const std::string& name, int percent,
+                                const std::string& help, bool live) {
+     const std::string id = "r-" + key;
+     descs_[id] = {name, help, live};
+-    return "<div id=\"" + id + "\" class=\"prow focusable" + (draft_.pending(key) ? " pending" : "") +
++    return "<div id=\"" + id + "\" class=\"prow focusable" + std::string() +
+            "\" act=\"slider:" + key + "\"><div class=\"plabel\">" + name_html(key, name, live) +
+            "</div><div class=\"pvalue\"><div class=\"slider\" id=\"" + key +
+            "-slider\"><div class=\"track\"><div class=\"fill\" style=\"width: " +
+            std::to_string(percent) + "%;\"></div></div></div><span class=\"slider-val\">" +
+            (percent == 0 ? std::string("Off") : std::to_string(percent) + " %") +
+-           "</span></div><span class=\"pend\"></span></div>";
++           "</span></div></div>";
+ }
+ 
+ std::string MenuUi::row_button(const std::string& id, const std::string& act,
+@@ -589,7 +578,7 @@ std::string MenuUi::row_button(const std::string& id, const std::string& act,
+                     esc(name) + "</div>";
+     if (!button.empty())
+         r += "<div class=\"pvalue\"><span class=\"inline-button\">" + esc(button) + "</span></div>";
+-    r += "<span class=\"pend\"></span></div>";
++    r += "</div>";
+     return r;
+ }
+ 
+@@ -605,8 +594,6 @@ float MenuUi::draft_aspect() const {
+     return draft_expanded() ? std::min(16.0f / 9.0f, cfg_.port->max_aspect) : 4.0f / 3.0f;
+ }
+ 
+-bool MenuUi::tab_has_settings(int tab) const { return tab != 1; }
+-
+ // ---- pages ------------------------------------------------------------------------------------------
+ 
+ std::string MenuUi::page_launcher() const {
+@@ -672,6 +659,28 @@ std::string MenuUi::page_launcher() const {
+ 
+ std::string MenuUi::tab_general() {
+     std::string s;
++    if (has_original_view(cfg_.port)) {
++        const std::string button =
++            has_pad() ? "Push the right stick in (or press F3)"
++                      : "Press F3 (or push a controller's right stick in)";
++        s += section("Original view: F3 or right stick click") +
++             row_radio("original_view", "Switches",
++                       {{"picture", "Picture"}, {"all", "Picture and sound"}},
++                       draft_.get("original_view", "all") == "picture" ? "picture" : "all",
++                       button + " while playing to see the game as the console showed it; press "
++                       "again to return to your settings.<br/><br/><b>Picture</b> switches the look, "
++                       "scanlines, resolution and shape. <b>Picture and sound</b> also switches the "
++                       "music and the effects.<br/><br/>Your settings are not changed.",
++                       true);
++    }
++    if (cfg_.port && cfg_.port->cheats) {
++        s += section("Cheats");
++        for (unsigned i = 0; i < cfg_.port->cheat_count; ++i) {
++            const auto& c = cfg_.port->cheats[i];
++            s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
++        }
++    }
++    s += section("System");
+     s += row_slider("rumble", "Rumble strength", std::clamp(draft_.get_int("rumble", 100), 0, 100),
+                     "How strongly controllers with motors vibrate when the game asks for it. 0 % "
+                     "turns rumble off.",
+@@ -691,11 +700,6 @@ std::string MenuUi::tab_general() {
+                    "<b>Exact 59.94 Hz</b> keeps the console's timing; a 60 Hz screen then shows "
+                    "one frame twice about every 17 seconds.",
+                    false);
+-    if (cfg_.port && cfg_.port->cheats)
+-        for (unsigned i = 0; i < cfg_.port->cheat_count; ++i) {
+-            const auto& c = cfg_.port->cheats[i];
+-            s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
+-        }
+     if (cfg_.can_open_external)
+         s += row_button("r-about", "readme", "About", "Read me", kAboutText);
+     return s;
+@@ -937,7 +941,24 @@ bool MenuUi::capture_event(const SDL_Event& ev) {
+ std::string MenuUi::tab_graphics() {
+     const bool ws = cfg_.port && cfg_.port->widescreen;
+     const bool anam = cfg_.port && cfg_.port->widescreen_anamorphic;
+-    std::string s;
++    std::string s = section("Style");
++    if (cfg_.port && cfg_.port->look.enabled)
++        s += row_radio("look", "Look",
++                       {{"original", "Original"}, {"miniature", "Miniature"}, {"toy", "Toy"}},
++                       draft_.get("look", "original"),
++                       "<b>Miniature</b> shows the world like a small model: soft shadows where things "
++                       "touch, blur in front and behind, richer colours.<br/><br/><b>Toy</b> also "
++                       "smooths the surfaces and makes them shine like plastic.<br/><br/>Both need a "
++                       "faster graphics card. If the game slows down, lower the resolution.",
++                       true);
++    s += row_radio("scanlines", "Scanlines",
++                   {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
++                   draft_.get("scanlines", "off"),
++                   "Dark gaps between the picture's lines, as on an old television or arcade "
++                   "monitor. The lines stay even at every window size; this menu is "
++                   "drawn without them.",
++                   true);
++    s += section("Picture");
+     const int top = std::clamp(cfg_.max_scale, 1, 8);
+     const int scale = std::clamp(draft_.get_int("scale", cfg_.default_scale), 1, top);
+     std::vector<Choice> scales;
+@@ -956,28 +977,12 @@ std::string MenuUi::tab_graphics() {
+                         "window is wider.<br/><br/><b>Expanded</b> widens the game's view to fill "
+                         "the window, whatever its shape, without stretching anything."
+                       : "This port shows the original 4:3 picture only.",
+-                   true, {true, ws});
++                   true, ws);
+     if (cfg_.can_window)
+         s += row_radio("fullscreen", "Window mode", {{"false", "Windowed"}, {"true", "Fullscreen"}},
+                        draft_.get_bool("fullscreen", false) ? "true" : "false",
+                        "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
+                        true);
+-    if (cfg_.port && cfg_.port->look.enabled)
+-        s += row_radio("look", "Look",
+-                       {{"original", "Original"}, {"miniature", "Miniature"}, {"toy", "Toy"}},
+-                       draft_.get("look", "original"),
+-                       "<b>Miniature</b> shows the world like a small model: soft shadows where things "
+-                       "touch, blur in front and behind, richer colours.<br/><br/><b>Toy</b> also "
+-                       "smooths the surfaces and makes them shine like plastic.<br/><br/>Both need a "
+-                       "faster graphics card. If the game slows down, lower the resolution.",
+-                       true);
+-    s += row_radio("scanlines", "Scanlines",
+-                   {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
+-                   draft_.get("scanlines", "off"),
+-                   "Dark gaps between the picture's lines, as on an old television or arcade "
+-                   "monitor. The lines stay even at every window size; this menu is "
+-                   "drawn without them.",
+-                   true);
+ #ifdef _WIN32
+     s += row_radio("latency", "Latency", {{"standard", "Standard"}, {"low", "Low"}},
+                    draft_.get("latency", "standard") == "low" ? "low" : "standard",
+@@ -1000,26 +1005,38 @@ std::string MenuUi::tab_graphics() {
+                        "</b> anchors each part to its side: health bars and names to the left and "
+                        "right edges, the timer in the centre, at any width.<br/><br/>Only with the "
+                        "Expanded aspect ratio.",
+-                       true, {wide, wide});
++                       true, wide);
+     }
+     return s;
+ }
+ 
+ std::string MenuUi::tab_sound() {
+-    std::string s = row_slider("volume", "Master volume",
++    std::string s = section("Overall") + row_slider("volume", "Master volume",
+                                std::clamp(draft_.get_int("volume", 100), 0, 100),
+                                "The level of everything the game plays.", true);
++    s += row_radio("clip", "Loud sounds", {{"hard", "Original"}, {"soft", "Softened"}},
++                   draft_.get("clip", "hard"),
++                   "<b>Original</b> is the console's own output: its mix is loud, and the loudest "
++                   "hits clip, which you hear as crackle.<br/><br/><b>Softened</b> rounds those "
++                   "peaks off smoothly instead. Everything below them is unchanged.",
++                   true);
+     if (cfg_.port && cfg_.port->music_folder)
+-        s += row_radio("music", "Music", {{"new", cfg_.port->music_name}, {"original", "Original"}},
++        s += section("Music") +
++             row_radio("music", "Music",
++                       {{"off", "Off"}, {"original", "Original"}, {"new", cfg_.port->music_name}},
+                        draft_.get("music", "new"),
+-                       "Newly arranged music, or the tracks on the disc. A change starts the current "
+-                       "piece again.",
++                       "<b>Off</b> plays no music at all; the sound effects stay as they are.<br/><br/>"
++                       "<b>Original</b> plays the tracks on the disc.<br/><br/><b>" +
++                           esc(cfg_.port->music_name) +
++                           "</b> plays them newly arranged.<br/><br/>Changing between the two "
++                           "starts the current piece again.",
+                        true) +
+              row_slider("music_volume", "Music volume",
+                         std::clamp(draft_.get_int("music_volume", 100), 0, 100),
+                         "The level of the music alone.", true);
+     if (cfg_.port && cfg_.port->effects_stream)
+-        s += row_radio("effects", "Sound effects", {{"soft", "Soft"}, {"original", "Original"}},
++        s += section("Effects") +
++             row_radio("effects", "Sound effects", {{"original", "Original"}, {"soft", "Soft"}},
+                        draft_.get("effects", "soft"),
+                        "<b>Soft</b> plays the effects quieter, rounder and without sharp peaks. Films "
+                        "keep their sound.",
+@@ -1027,12 +1044,6 @@ std::string MenuUi::tab_sound() {
+              row_slider("effects_volume", "Effects volume",
+                         std::clamp(draft_.get_int("effects_volume", 100), 0, 100),
+                         "The level of the sound effects alone.", true);
+-    s += row_radio("clip", "Loud sounds", {{"hard", "Original"}, {"soft", "Softened"}},
+-                   draft_.get("clip", "hard"),
+-                   "<b>Original</b> is the console's own output: its mix is loud, and the loudest "
+-                   "hits clip, which you hear as crackle.<br/><br/><b>Softened</b> rounds those "
+-                   "peaks off smoothly instead. Everything below them is unchanged.",
+-                   true);
+     return s;
+ }
+ 
+@@ -1066,7 +1077,7 @@ std::string MenuUi::tab_mods() {
+         s += "<div class=\"mod-row\"><span class=\"mod-order\">" +
+              (m.enabled ? std::to_string(++order) : std::string()) + "</span>";
+         s += "<div id=\"m-" + id + "\" class=\"prow focusable" +
+-             std::string(draft_.pending("mods") ? " pending" : "") + "\" act=\"mod:" + esc(m.name) +
++             "\" act=\"mod:" + esc(m.name) +
+              "\"><div class=\"plabel\">" + name_html("mods", m.name, false) +
+              "</div><div class=\"pvalue\"><span class=\"switch-label\">" +
+              (m.enabled ? "On" : "Off") + "</span><span class=\"switch" + (m.enabled ? " on" : "") +
+@@ -1099,36 +1110,34 @@ std::string MenuUi::page_panel() {
+         s += "<div id=\"p-quit\" class=\"pquit focusable\" act=\"ask-quit\">Quit Game</div>";
+     s += "<div id=\"p-close\" class=\"pclose focusable\" "
+          "act=\"close\">\xC3\x97</div></div><div id=\"pbody\"" +
+-         std::string(tab_ == 1 && ctl_view_ == 0 ? " class=\"wide\"" : "") +
++         std::string(tab_ == kControlsTab && ctl_view_ == 0 ? " class=\"wide\"" : "") +
+          "><div id=\"prows\">";
++    rows_.clear();
+     switch (tab_) {
+-    case 0: s += tab_general(); break;
+-    case 1: s += tab_controls(); break;
+-    case 2: s += tab_graphics(); break;
+-    case 3: s += tab_sound(); break;
++    case 0: s += tab_graphics(); break;
++    case 1: s += tab_sound(); break;
++    case 2: s += tab_general(); break;
++    case kControlsTab: s += tab_controls(); break;
+     default: s += tab_mods(); break;
+     }
+     s += "</div><div id=\"pdesc\"><div id=\"pdesc-title\"></div><div id=\"pdesc-text\"></div><div "
+          "id=\"pdesc-note\"></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
++    if (tab_ == kControlsTab)
++        s += glyph(has_pad() ? glyph_a() : kGlyphEnter) + hint("Select");
++    else
++        s += keycap("\xE2\x86\x91") + keycap("\xE2\x86\x93") + hint("Choose") +
++             keycap("\xE2\x86\x90") + keycap("\xE2\x86\x92") + hint("Change");
+     if (has_pad())
+-        s += glyph(glyph_a()) + hint("Select") + glyph(glyph_b()) + hint("Close") +
+-             glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs") +
+-             (tab_has_settings(tab_) ? glyph(glyph_x()) + hint("Apply") : std::string());
++        s += glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs") + glyph(glyph_b()) + hint("Close");
+     else
+-        s += glyph(kGlyphEnter) + hint("Select") + glyph(kGlyphEsc) + hint("Close") +
+-             keycap("Q") + keycap("E") + hint("Tabs");
++        s += keycap("Q") + keycap("E") + hint("Tabs") + glyph(kGlyphEsc) + hint("Close");
+     s += "</div>";
+-    if (tab_ == 1 && ctl_view_ == 1)
++    if (tab_ == kControlsTab && ctl_view_ == 1)
+         s += controls_footer();
+     s += "<div id=\"pending\">";
+     if (!toast_.empty())
+         s += esc(toast_);
+-    else if (draft_.any_pending())
+-        s += "\xE2\x97\x8F  Not applied yet";
+     s += "</div>";
+-    if (tab_has_settings(tab_))
+-        s += std::string("<div id=\"btn-apply\" class=\"button focusable") +
+-             (draft_.any_pending() ? " attention" : "") + "\" act=\"apply\">Apply</div>";
+     s += "</div></div>";
+     return s;
+ }
+@@ -1188,9 +1197,18 @@ void MenuUi::rebuild() {
+         body += page_modal();
+     doc_->SetClass("panel-open", panel_);
+     desc_shown_.clear();
++    // The same tab again (a value changed): the list stays where it was scrolled to.
++    float scrolled = 0.0f;
++    if (auto* rows = doc_->GetElementById("prows"); rows && shown_tab_ == tab_)
++        scrolled = rows->GetScrollTop();
++    shown_tab_ = panel_ ? tab_ : -1;
+     if (auto* page = doc_->GetElementById("page"))
+         page->SetInnerRML(body);
+     ctx_->Update();
++    if (auto* rows = doc_->GetElementById("prows"); rows && scrolled > 0.0f) {
++        rows->SetScrollTop(scrolled);
++        ctx_->Update();
++    }
+     Rml::Element* target = nullptr;
+     if (!want_focus_.empty()) {
+         target = doc_->GetElementById(want_focus_);
+@@ -1234,40 +1252,27 @@ void MenuUi::set_tab(int t) {
+     dirty_ = true;
+ }
+ 
+-void MenuUi::adjust(const std::string& key, int step) {
+-    if (key == "scale") {
+-        const int top = std::clamp(cfg_.max_scale, 1, 8);
+-        const int v = std::clamp(draft_.get_int("scale", cfg_.default_scale), 1, top) + step;
+-        draft_.set("scale", std::to_string(((v - 1) % top + top) % top + 1));
+-    } else if (key == "aspect" && cfg_.port && cfg_.port->widescreen) {
+-        draft_.set("aspect", cycle(aspect_choices(true, cfg_.port->max_aspect),
+-                                   draft_.get("aspect", "16:9"), step));
+-    } else if (key == "fit") {
+-        draft_.set("fit", cycle(fit_choices(), draft_.get("fit", "crop"), step));
+-    } else if (key == "fps") {
+-        draft_.set("fps", cycle(fps_choices(), draft_.get("fps", "auto"), step));
+-    } else if (key == "frame_timing") {
+-        draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
+-                                         draft_.get("frame_timing", "display"), step));
+-    } else if (key == "look") {
+-        draft_.set("look", cycle({{"original", ""}, {"miniature", ""}, {"toy", ""}},
+-                                 draft_.get("look", "original"), step));
+-    } else if (key == "scanlines") {
+-        draft_.set("scanlines", cycle({{"off", ""}, {"light", ""}, {"medium", ""}, {"strong", ""}},
+-                                      draft_.get("scanlines", "off"), step));
+-    } else if (key == "latency") {
+-        draft_.set("latency", cycle({{"standard", ""}, {"low", ""}}, draft_.get("latency", "standard"), step));
+-    } else if (key == "music") {
+-        draft_.set("music", cycle({{"new", ""}, {"original", ""}}, draft_.get("music", "new"), step));
+-    } else if (key == "effects") {
+-        draft_.set("effects", cycle({{"soft", ""}, {"original", ""}}, draft_.get("effects", "soft"), step));
+-    } else if (key == "hud_layout") {
+-        draft_.set("hud_layout",
+-                   cycle({{"edges", ""}, {"center", ""}}, draft_.get("hud_layout", "edges"), step));
+-    } else if (key == "rumble" || key == "volume" || key == "music_volume" || key == "effects_volume") {
++// Left/right stop at the first and last choice; A, Enter and a click go round (`wrap`).
++void MenuUi::adjust(const std::string& key, int step, bool wrap) {
++    const auto it = rows_.find(key);
++    if (it != rows_.end()) {
++        const int n = static_cast<int>(it->second.choices.size());
++        int at = static_cast<int>(it->second.at) + step;
++        at = wrap ? (at % n + n) % n : std::clamp(at, 0, n - 1);
++        if (at == static_cast<int>(it->second.at))
++            return;
++        draft_.set(key, it->second.choices[static_cast<std::size_t>(at)].value);
++    } else {  // a slider
+         const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 100);
+         draft_.set(key, std::to_string(v));
+     }
++    changed();
++}
++
++// A change takes effect by itself, a moment after the last one, so that stepping through the
++// choices or holding a slider does not rebuild and save for each.
++void MenuUi::changed() {
++    apply_at_ = SDL_GetTicks() + 200;
+     dirty_ = true;
+ }
+ 
+@@ -1285,7 +1290,7 @@ void MenuUi::toggle(const std::string& key, int dir) {  // dir: 0 flip, -1 off,
+         const bool want = dir == 0 ? !on : dir > 0;
+         draft_.set(key, want ? "true" : "false");
+     }
+-    dirty_ = true;
++    changed();
+ }
+ 
+ void MenuUi::mod_action(const std::string& kind, const std::string& name) {
+@@ -1302,7 +1307,7 @@ void MenuUi::mod_action(const std::string& kind, const std::string& name) {
+         break;
+     }
+     draft_.set("mods", mods_setting(mods));
+-    dirty_ = true;
++    changed();
+ }
+ 
+ void MenuUi::open_folder(const std::filesystem::path& dir) {
+@@ -1313,14 +1318,17 @@ void MenuUi::open_folder(const std::filesystem::path& dir) {
+ }
+ 
+ void MenuUi::apply() {
++    apply_at_ = 0;
+     if (!draft_.any_pending())
+         return;
+-    toast_ = draft_.apply() ? "Applied" : "Could not write the settings file";
+-    toast_until_ = SDL_GetTicks() + 2500;
+-    std::printf("launcher: apply: %s (%s)\n", toast_.c_str(), u8(cfg_.settings->file()).c_str());
++    if (!draft_.apply()) {
++        toast_ = "Could not write the settings file";
++        toast_until_ = SDL_GetTicks() + 4000;
++        dirty_ = true;
++    }
++    std::printf("menu: settings saved to %s\n", u8(cfg_.settings->file()).c_str());
+     if (host_.applied)
+         host_.applied();
+-    dirty_ = true;
+ }
+ 
+ void MenuUi::back() {
+@@ -1330,7 +1338,7 @@ void MenuUi::back() {
+         dirty_ = true;
+         return;
+     }
+-    if (panel_ && tab_ == 1 && ctl_view_ == 1) {
++    if (panel_ && tab_ == kControlsTab && ctl_view_ == 1) {
+         ctl_view_ = 0;
+         want_focus_ = "c-edit-0";
+         dirty_ = true;
+@@ -1350,6 +1358,8 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+     const auto colon = act.find(':');
+     const std::string kind = act.substr(0, colon);
+     const std::string arg = colon == std::string::npos ? std::string() : act.substr(colon + 1);
++    if (kind == "start" || kind == "exit")
++        apply();
+     if (kind == "start") {
+         if (playable() && host_.start)
+             host_.start();
+@@ -1374,8 +1384,7 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+         modal_open_ = true;
+         modal_ = {"Quit " + title() + "?",
+                   mode_ == Mode::InGame
+-                      ? "The game closes. Your memory card is saved as you play; settings you have "
+-                        "not applied are not kept."
++                      ? "The game closes. Your memory card is saved as you play."
+                       : "The launcher closes.",
+                   "", true};
+         want_focus_ = "modal-cancel";
+@@ -1384,11 +1393,9 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+         tab_ = std::clamp(std::atoi(arg.c_str()), 0, kTabCount - 1);
+         want_focus_ = std::string("tab-") + kTabs[tab_][0];
+         dirty_ = true;
+-    } else if (kind == "set") {
+-        const auto eq = arg.find('=');
+-        if (eq != std::string::npos)
+-            select(arg.substr(0, eq), arg.substr(eq + 1));
+-    } else if (kind == "cycle" || kind == "next") {
++    } else if (kind == "cycle") {
++        adjust(arg, +1, true);
++    } else if (kind == "next") {
+         adjust(arg, +1);
+     } else if (kind == "prev") {
+         adjust(arg, -1);
+@@ -1405,12 +1412,12 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+                 const int v =
+                     static_cast<int>(std::clamp((mx - x0) / w, 0.0f, 1.0f) * 10.0f + 0.5f) * 10;
+                 draft_.set(arg, std::to_string(v));
+-                dirty_ = true;
++                changed();
+             }
+         } else {
+             const int v = draft_.get_int(arg, 100);
+             draft_.set(arg, std::to_string(v >= 100 ? 0 : v + 10));
+-            dirty_ = true;
++            changed();
+         }
+     } else if (kind == "mod" || kind == "modup" || kind == "moddown") {
+         mod_action(kind, arg);
+@@ -1464,8 +1471,6 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+     } else if (kind == "rebind") {
+         if (host_.open_bindings)
+             host_.open_bindings();
+-    } else if (kind == "apply") {
+-        apply();
+     }
+     redraw_ = true;
+ }
+@@ -1639,7 +1644,6 @@ void MenuUi::navigate(Rml::Element* focus, Rml::Input::KeyIdentifier key) {
+ 
+ const char* MenuUi::glyph_a() const { return ps_glyphs() ? kGlyphCross : kGlyphA; }
+ const char* MenuUi::glyph_b() const { return ps_glyphs() ? kGlyphCircle : kGlyphB; }
+-const char* MenuUi::glyph_x() const { return ps_glyphs() ? kGlyphSquare : kGlyphX; }
+ const char* MenuUi::glyph_lb() const { return ps_glyphs() ? kGlyphL1 : kGlyphLB; }
+ const char* MenuUi::glyph_rb() const { return ps_glyphs() ? kGlyphR1 : kGlyphRB; }
+ 
+@@ -1742,11 +1746,6 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: pad_dir(Rml::Input::KI_RIGHT); break;
+         case SDL_GAMEPAD_BUTTON_SOUTH: key(Rml::Input::KI_RETURN); break;
+         case SDL_GAMEPAD_BUTTON_EAST: back(); break;
+-        case SDL_GAMEPAD_BUTTON_WEST:
+-            // The Apply button, from any row of a tab that has one.
+-            if (panel_ && !modal_open_ && tab_has_settings(tab_))
+-                apply();
+-            break;
+         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: set_tab(tab_ - 1); break;
+         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: set_tab(tab_ + 1); break;
+         case SDL_GAMEPAD_BUTTON_START:
+@@ -1788,6 +1787,8 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+ }
+ 
+ void MenuUi::tick() {
++    if (apply_at_ && SDL_GetTicks() >= apply_at_)
++        apply();
+     if (verifying_ && verify_.valid() &&
+         verify_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+         disc_ = verify_.get();
+@@ -1831,6 +1832,7 @@ bool MenuUi::script_event(const std::string& k, SDL_Event& e) {
+                                       : b == "lb"    ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER
+                                       : b == "rb"    ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER
+                                       : b == "start" ? SDL_GAMEPAD_BUTTON_START
++                                      : b == "r3"    ? SDL_GAMEPAD_BUTTON_RIGHT_STICK
+                                       : b == "back" || b == "select" ? SDL_GAMEPAD_BUTTON_BACK
+                                                                      : SDL_GAMEPAD_BUTTON_INVALID;
+         if (btn == SDL_GAMEPAD_BUTTON_INVALID)
+@@ -1848,6 +1850,7 @@ bool MenuUi::script_event(const std::string& k, SDL_Event& e) {
+                              : k == "esc"   ? SDLK_ESCAPE
+                              : k == "f1"    ? SDLK_F1
+                              : k == "f2"    ? SDLK_F2
++                             : k == "f3"    ? SDLK_F3
+                              : k == "s"     ? SDLK_S
+                              : k == "p"     ? SDLK_P
+                              : k == "tab"   ? SDLK_TAB
+diff --git a/src/frontend/menu_ui.h b/src/frontend/menu_ui.h
+index e7a9eea..25e7a18 100644
+--- a/src/frontend/menu_ui.h
++++ b/src/frontend/menu_ui.h
+@@ -4,12 +4,11 @@
+ //              Settings, Mods, Quit; version bottom-left
+ //   panel      the settings panel: a large centred modal with tabs along the top (General,
+ //              Controls, Graphics, Sound, Mods), an X close button, option rows on the left and a
+-//              description pane on the right, prompts and Apply at the bottom
++//              description pane on the right, prompts at the bottom
+ //
+ // Pregame shows both in the launcher's own window (launcher.cpp); InGame shows only the panel,
+ // composited over the running game (overlay.cpp). Both feed SDL events to handle() and draw the
+-// same frontend/launcher.rml + dreamcomp.rcss. Values take effect on Apply; closing the panel
+-// keeps unapplied edits, still marked, for next time.
++// same frontend/launcher.rml + dreamcomp.rcss. Changes take effect and are saved by themselves.
+ #pragma once
+ 
+ #include <RmlUi/Core.h>
+@@ -121,17 +120,13 @@ private:
+     std::string tab_graphics();
+     std::string tab_sound();
+     std::string tab_mods();
+-    std::string row_cycle(const std::string& key, const std::string& name, const std::string& value,
+-                          const std::string& help, bool live);
+-    // RecompFrontend's option row: the name, then every choice in a row; the selected one white
+-    // and underlined, the others dim, unavailable ones greyed out. Click (or Enter / A) selects.
++    // One line: the name, and the current choice between two arrows with a pip for each choice.
++    // Left/right step through the choices.
+     std::string row_radio(const std::string& key, const std::string& name,
+                           const std::vector<Choice>& choices, const std::string& current,
+-                          const std::string& help, bool live,
+-                          const std::vector<bool>& enabled = {});
++                          const std::string& help, bool live, bool enabled = true);
+     std::string row_onoff(const std::string& key, const std::string& name, bool on,
+                           const std::string& help, bool live);
+-    void select(const std::string& key, const std::string& value);
+     std::string row_toggle(const std::string& key, const std::string& name, bool on,
+                            const std::string& help, bool live);
+     std::string row_slider(const std::string& key, const std::string& name, int percent,
+@@ -143,10 +138,10 @@ private:
+     void describe(Rml::Element* e);
+     float draft_aspect() const;
+     bool draft_expanded() const;
+-    bool tab_has_settings(int tab) const;
+ 
+     void run_act(const std::string& act, Rml::Event* ev);
+-    void adjust(const std::string& key, int step);
++    void adjust(const std::string& key, int step, bool wrap = false);
++    void changed();
+     void toggle(const std::string& key, int dir);
+     void mod_action(const std::string& kind, const std::string& name);
+     void apply();
+@@ -185,6 +180,13 @@ private:
+     int tab_ = 0;
+     std::string panel_from_;  // launcher item to return focus to
+     std::map<std::string, Desc> descs_;
++    struct Row {
++        std::vector<Choice> choices;
++        std::size_t at = 0;
++    };
++    std::map<std::string, Row> rows_;  // the choices on the tab now shown, by setting
++    std::uint64_t apply_at_ = 0;       // when a change takes effect; 0: nothing waiting
++    int shown_tab_ = -1;
+     std::string desc_shown_;
+ 
+     struct Modal {
+@@ -210,7 +212,6 @@ private:
+     bool ps_glyphs() const { return cfg_.playstation || ps_pad_; }
+     const char* glyph_a() const;
+     const char* glyph_b() const;
+-    const char* glyph_x() const;
+     const char* glyph_lb() const;
+     const char* glyph_rb() const;
+     struct Capture {
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index 33abf36..8d205d9 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -736,6 +736,15 @@ struct Overlay::Impl {
+     }
+ };
+ 
++bool is_original_view_button(const void* sdl_event) {
++    if (!sdl_event)
++        return false;
++    const auto& ev = *static_cast<const SDL_Event*>(sdl_event);
++    return (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F3 && !ev.key.repeat) ||
++           (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
++            ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK);
++}
++
+ Overlay::Overlay(const OverlayContext& ctx) : impl_(new Impl(ctx)) {}
+ Overlay::~Overlay() { delete impl_; }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,156 @@
+From 660a210a093e3fade11477ca44fa5ed9bf278968 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 08:46:34 +0100
+Subject: [PATCH 06/21] feat(hud): fit full-screen pictures and group loose
+ glyphs
+
+Two optional HudRule fields. fit_pictures keeps films and loading pictures in 4:3 when the
+picture is widened; group_gap lets text drawn as loose triangles move as one element.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/HUD.md              |  9 +++++++++
+ docs/engine-changes.md   |  1 +
+ include/dreamcomp/port.h |  7 +++++++
+ src/hud.cpp              | 21 +++++++++++++++++++--
+ src/tests/test_hud.cpp   | 32 ++++++++++++++++++++++++++++++++
+ 5 files changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/docs/HUD.md b/docs/HUD.md
+index 6a0abc8..9338057 100644
+--- a/docs/HUD.md
++++ b/docs/HUD.md
+@@ -70,6 +70,15 @@ A display-list primitive is HUD when all hold:
+ 5. the flat pieces at its depth do not together cover more than `backdrop_cover` (default 0.6) of
+    the 640x480 screen (summed bounding boxes): tiled full-screen backdrops keep filling the picture.
+ 
++Two optional fields for games that need them:
++
++- `group_gap` (default 3 px): how far apart pieces on the same rows may be and still count as one
++  element. Text built from loose triangles needs more, or its letters are anchored one by one.
++- `fit_pictures` (default off): an opaque textured quad covering the whole screen (a film, a
++  loading picture) keeps its 4:3 shape, centred, instead of being stretched.
++
++Ms. Pac-Man Maze Madness uses both: its HUD lies at 1/w 0.9 to 1.0, the 3D world below 0.004.
++
+ Why rule 3: games draw their 2D layers at a common depth, while 3D sprites (particles, billboards)
+ are projected individually and land at distinct depths. Measured on Soulcalibur (17 fight frames,
+ `dreamcomp_ta_dump` + a cluster script): HUD sprites share 1/w values that move with the scene
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index e3d7268..eb1befe 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -104,6 +104,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-21 | `engine/translator/src/emit/emit.cpp`, `engine/translator/tests/test_emit.cpp` | A delay slot that is already a block of its own is not written again after its owning branch, and the owner's not-taken path goes to the block after the pair | Ms. Pac-Man Maze Madness 0x8c0ba95c: duplicate label, generated code did not compile | not offered yet |
+ | 2026-12-21 | `engine/render` texture code, `engine/runtime/boot/boot_main.cpp` | Stride textures read rows at TEXT_CONTROL's pitch | Ms. Pac-Man Maze Madness: Sofdec video sheared | danielgomesvieira2000/dreamcomp pull request 12 |
+ | 2026-12-21 | `engine/runtime` gdrom/cdda, hle/bios, aica/mixer | CD audio playback, status and mixing | Ms. Pac-Man Maze Madness: music is on CD tracks | not offered yet |
++| 2026-12-22 | `engine/runtime` hle/bios, `engine/runtime/tests/test_cdda.cpp` | PLAY and PLAY2 keep the drive busy for a quarter of a second (the seek) before the status turns to play | Ms. Pac-Man Maze Madness reads the status right after PLAY; seeing "play" at once it paused the music at the first teleporter and never resumed it | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 8f0d2f8..a452833 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -57,6 +57,13 @@ struct PortInfo {
+         // a backdrop (tiled full-screen art, e.g. Soulcalibur's attract-mode character intros),
+         // not HUD; it is left to fill the widened picture (dreamcomp).
+         float backdrop_cover = 0.6f;
++        // Layout `edges`: pieces on the same rows with at most this gap between them are one
++        // element. Text drawn as loose triangles needs more than the default, or its letters are
++        // anchored one by one (Ms. Pac-Man Maze Madness).
++        float group_gap = 3.0f;
++        // An opaque textured quad covering the whole screen (a film, a loading picture) keeps its
++        // 4:3 shape, centred, instead of being stretched to the widened picture.
++        bool fit_pictures = false;
+     };
+     HudRule hud;
+ 
+diff --git a/src/hud.cpp b/src/hud.cpp
+index 0a28f29..bbaf869 100644
+--- a/src/hud.cpp
++++ b/src/hud.cpp
+@@ -317,11 +317,12 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+         return i;
+     };
+     if (edges) {
+-        // Touching pieces (gap <= 3 px, overlapping rows) are one element; so are pieces of one
++        // Touching pieces (gap <= rule.group_gap, 3 px by default, overlapping rows) are one element; so are pieces of one
+         // text line -- same top and bottom within 4 px -- across word gaps up to 1.5x their
+         // height, so "INSERT COIN" moves as one. A bar beside taller timer digits has a different
+         // extent and stays separate.
+-        constexpr float kTouch = 3.0f, kSameRow = 4.0f;
++        const float kTouch = rule.group_gap;
++        constexpr float kSameRow = 4.0f;
+         for (std::size_t i = 0; i < n; ++i)
+             for (std::size_t j = i + 1; j < n; ++j) {
+                 const Item& a = items[i];
+@@ -399,6 +400,22 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+         pc.tcws.push_back(texture_word(p));
+         snapshot->pieces.push_back(std::move(pc));
+     }
++    // Full-screen pictures (rule.fit_pictures): films and loading art are 4:3. Last, so that
++    // the passes above still see their full width and leave them alone.
++    if (rule.fit_pictures && apply && !frame.lists.empty())
++        for (const auto& p : frame.lists[0]) {
++            float z, x0, x1, y0, y1;
++            if (!texture_word(p) || !flat(p, z))
++                continue;
++            rect(p, x0, x1, y0, y1);
++            if (x0 > 2.0f || y0 > 2.0f || x1 < 636.0f || y1 < 476.0f)
++                continue;
++            for (std::uint32_t i = 0; i < p.count; ++i) {
++                auto& v = frame.vertices[p.first + i];
++                v.x = 320.0f + (v.x - 320.0f) * k;
++            }
++            ++stats.corrected;
++        }
+     if (snapshot) {
+         for (auto& [m, b] : stretched) {
+             (void)m;
+diff --git a/src/tests/test_hud.cpp b/src/tests/test_hud.cpp
+index 494e456..5d7208d 100644
+--- a/src/tests/test_hud.cpp
++++ b/src/tests/test_hud.cpp
+@@ -168,6 +168,38 @@ int main(int argc, char** argv) {
+         CHECK(!bad.load(dir / "bad.ini", &err));
+     }
+ 
++    // fit_pictures: an opaque full-screen picture keeps 4:3, centred; a full-screen fade in the
++    // translucent list and an untextured background stay stretched. Off by default.
++    for (const bool fit : {false, true}) {
++        dream::render::Frame f;
++        sprite(f, 0, 0, 640, 480, 1.0f, 6, 4);
++        f.lists[0].push_back(f.lists[4].back());
++        f.lists[4].pop_back();
++        sprite(f, 0, 0, 640, 480, 0.9f, 7, 4);
++        PortInfo::HudRule r = rule;
++        r.polygons = true;
++        r.fit_pictures = fit;
++        hud::Stats st;
++        hud::correct(f, r, aspect, true, true, hud::Overrides{}, nullptr, st);
++        CHECK(near(f.vertices[f.lists[0][0].first].x, fit ? 320 - 320 * k : 0.0f));
++        CHECK(left_x(f, 0) == 0.0f);
++        CHECK(st.corrected == (fit ? 1u : 0u));
++    }
++    // group_gap: two glyph pieces of different height 20 px apart are two elements by default
++    // (anchored left and centre), one with a wider gap.
++    for (const float gap : {3.0f, 24.0f}) {
++        dream::render::Frame f;
++        sprite(f, 150, 20, 200, 40, 0.15f, 1);
++        sprite(f, 220, 26, 260, 34, 0.15f, 2);
++        PortInfo::HudRule r = rule;
++        r.group_gap = gap;
++        hud::Stats st;
++        hud::correct(f, r, aspect, true, true, hud::Overrides{}, nullptr, st);
++        const float anchor = gap > 20.0f ? 0.0f : 320.0f;
++        CHECK(near(left_x(f, 0), 150 * k));
++        CHECK(near(left_x(f, 1), anchor + (220 - anchor) * k));
++    }
++
+     // Overrides and full-width pieces: a fade (640 wide) under a large override stays out of
+     // the HUD unless the override says full=1.
+     {
+-- 
+2.54.0 (Apple Git-157)
+

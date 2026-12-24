@@ -1,0 +1,27 @@
+# Nie Spieldaten oder daraus Erzeugtes einchecken
+extracted/
+gen/
+build*/
+dist/
+work/
+.venv/
+*.chd
+*.gdi
+*.cue
+*.bin
+*.BIN
+*.SFD
+*.BLT
+*.ta
+*.vram
+*.wav
+*.ppm
+*.png
+.DS_Store
+.dreamcomp/
+*.log
+__pycache__/
+dist-music/
+dreamcomp/
+.claude/
+*.flac

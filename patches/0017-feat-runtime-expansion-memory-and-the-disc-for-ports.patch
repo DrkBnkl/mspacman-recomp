@@ -1,0 +1,171 @@
+From 8b900ec7089911fbbcbb48674ed78ec53d5072d8 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:05:07 +0100
+Subject: [PATCH 17/21] feat(runtime): expansion memory and the disc for ports,
+ vibration in half hertz
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |  2 ++
+ engine/runtime/boot/boot_main.cpp             |  1 +
+ .../include/dream/runtime/mem/dc_memory.h     |  5 +++++
+ engine/runtime/include/dream/runtime/system.h |  5 +++++
+ engine/runtime/src/maple/maple.cpp            |  3 ++-
+ engine/runtime/src/mem/dc_memory.cpp          |  9 +++++++++
+ engine/runtime/tests/test_maple.cpp           | 19 +++++++++++++++++++
+ engine/runtime/tests/test_memory.cpp          | 17 +++++++++++++++++
+ 8 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index c9f65a1..1471dd3 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -110,6 +110,8 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}` | `PresentOptions::scanlines` (0..1): dark gaps every whole number of output rows, about 240 lines; not on the overlay layer, not in screenshots | dreamcomp setting `scanlines` = off/light/medium/strong, Graphics menu, live | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/src/vk/look.cpp`, `engine/render/shaders/look*`, `engine/render/src/vk/{offscreen,renderer,texture_cache}.cpp`, `engine/render/tests/test_look.cpp` | The toy look: the world is drawn without its 2D layer, then lit again from its depth (contact shadows, plastic highlights, rounded edges), blurred away from the focus distance and graded; the 2D layer is drawn sharp on top. Textures of the world's opaque polygons lose their grain when decoded | dreamcomp setting `look` = original/miniature/toy, for ports with `PortInfo::look`; frames without a 3D world are untouched | not offered yet |
+ | 2026-12-22 | `engine/runtime/src/gdrom/track_file.cpp`, `engine/runtime/src/gdrom/cdda.cpp`, `engine/runtime/include/dream/runtime/gdrom/cdda.h`, `engine/runtime/tests/test_cdda.cpp` | A CD seek moves a replacement FLAC file along (past its end into the loop); outside its track the disc plays | Found in review: after a seek the file went on from its old place. Unit test; not known whether a title does this | not offered yet |
++| 2026-12-22 | `engine/runtime/include/dream/runtime/mem/dc_memory.h`, `engine/runtime/src/mem/dc_memory.cpp`, `engine/runtime/tests/test_memory.cpp`, `engine/runtime/include/dream/runtime/system.h`, `engine/runtime/boot/boot_main.cpp` | `DcMemory::expansion`: memory in area 5 (0x94000000) that a port can size; `System::disc`: the inserted disc | A port that builds larger levels, or reads files from the disc itself, needs both; empty, area 5 stays unmapped | not offered yet |
++| 2026-12-22 | `engine/runtime/src/maple/maple.cpp`, `engine/runtime/tests/test_maple.cpp` | The vibration pack's frequency counts half hertz, so one pulse lasts 2000 / (f + 1) ms | The pack reports 0x07 to 0x3B for its 4 to 30 Hz; pulses were half as long as they should be | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 2c39628..3ac8a55 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -2116,6 +2116,7 @@ int main(int argc, char** argv) {
+     dream::System sys;
+     dream::hle::Bios bios(sys);
+     bios.attach_disc(disc.get());
++    sys.disc = disc.get();
+     // Load the flash before setup_boot: Bios::install() formats a synthetic one only when the
+     // factory string is not already present, so an image loaded here is used as it stands.
+     if (!flash_image.empty()) {
+diff --git a/engine/runtime/include/dream/runtime/mem/dc_memory.h b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+index 230b379..306e7e8 100644
+--- a/engine/runtime/include/dream/runtime/mem/dc_memory.h
++++ b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+@@ -129,6 +129,11 @@ public:
+     std::uint8_t* aram() noexcept { return aram_.get(); }
+     std::uint8_t* bios() noexcept { return bios_.get(); }
+     std::uint8_t* flash() noexcept { return flash_.get(); }
++    // Memory the console never had (dreamcomp): a port that builds larger levels can size this and
++    // place data at kExpansionBase, in area 5, where nothing answers on a Dreamcast. Empty, the
++    // area stays unmapped. Slower than main RAM (every access takes the slow path).
++    static constexpr std::uint32_t kExpansionBase = 0x94000000u;
++    std::vector<std::uint8_t> expansion;
+     FaultLog& faults() noexcept { return faults_; }
+     // Called before every device (MMIO) access: the runtime advances the virtual clock to the
+     // guest's cycle count here, so a timer or drive status read sees the present rather than the
+diff --git a/engine/runtime/include/dream/runtime/system.h b/engine/runtime/include/dream/runtime/system.h
+index cdb4e69..9dcf55a 100644
+--- a/engine/runtime/include/dream/runtime/system.h
++++ b/engine/runtime/include/dream/runtime/system.h
+@@ -22,6 +22,10 @@
+ #include "dream/runtime/sh4/intc.h"
+ #include "dream/runtime/sh4/tmu.h"
+ 
++namespace dream::gdrom {
++class Disc;
++}
++
+ namespace dream {
+ 
+ // Thrown by the release configuration (no dev interpreter) when emitted code transfers control to
+@@ -60,6 +64,7 @@ public:
+     holly::Intc holly;
+     pvr::Spg spg;
+     sh4::Ctx ctx{};
++    gdrom::Disc* disc = nullptr;  // the inserted disc, for a port that reads files itself (dreamcomp)
+ 
+     // Diagnostics
+     std::uint64_t interrupts_delivered = 0, traps_taken = 0;
+diff --git a/engine/runtime/src/maple/maple.cpp b/engine/runtime/src/maple/maple.cpp
+index c1402c1..3e6ac68 100644
+--- a/engine/runtime/src/maple/maple.cpp
++++ b/engine/runtime/src/maple/maple.cpp
+@@ -341,7 +341,8 @@ Reply VibrationPack::handle(std::uint8_t command, const std::uint32_t* args, std
+             unsigned ms = auto_stop_ms;
+             if (freq > 0 && (!continuous || inc != 0)) {
+                 const unsigned steps = inc ? static_cast<unsigned>(std::abs(inc)) * std::max(pos, neg) : 1u;
+-                ms = std::min(1000u * steps / freq, auto_stop_ms);
++                // The frequency counts half hertz: the pack reports 0x07 to 0x3B for its 4 to 30 Hz.
++                ms = std::min(2000u * steps / (freq + 1), auto_stop_ms);
+             }
+             ++vibrations;
+             if (on_vibrate)
+diff --git a/engine/runtime/src/mem/dc_memory.cpp b/engine/runtime/src/mem/dc_memory.cpp
+index 73c9132..f52f144 100644
+--- a/engine/runtime/src/mem/dc_memory.cpp
++++ b/engine/runtime/src/mem/dc_memory.cpp
+@@ -157,6 +157,15 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
+             t.bytes = ram_.get() + (phys & (kRamSize - 1));
+             return t;
+         }
++        case 5: {  // area 5: expansion memory of a port, if it asked for any
++            const std::uint32_t off = phys & 0x03FFFFFFu;
++            if (off < expansion.size() && size <= expansion.size() - off) {
++                t.kind = Target::kBytes;
++                t.bytes = expansion.data() + off;
++                return t;
++            }
++            break;
++        }
+         default:
+             break;
+     }
+diff --git a/engine/runtime/tests/test_maple.cpp b/engine/runtime/tests/test_maple.cpp
+index aac7dbf..caeca73 100644
+--- a/engine/runtime/tests/test_maple.cpp
++++ b/engine/runtime/tests/test_maple.cpp
+@@ -146,3 +146,22 @@ TEST_CASE("a trigger keeps its travel") {
+     CHECK(trigger_byte(-1.0f) == 0x00);
+     CHECK(trigger_byte(2.0f) == 0xFF);
+ }
++
++TEST_CASE("the vibration pack holds one pulse for one period of its half-hertz frequency") {
++    maple::VibrationPack pack;
++    float strength = 0;
++    unsigned ms = 0;
++    pack.on_vibrate = [&](float s, unsigned d) { strength = s, ms = d; };
++    const auto set = [&](std::uint32_t condition) {
++        const std::uint32_t args[] = {maple::kVibration, condition};
++        maple::Payload out;
++        pack.handle(maple::kSetCondition, args, 2, out);
++    };
++    set(0x00070500);  // the pack's lowest: 4 Hz, power 5 of 7
++    CHECK(ms == 250);
++    CHECK(strength > 0.71f);
++    CHECK(strength < 0.72f);
++    set(0x003B0700);  // its highest: 30 Hz, full power
++    CHECK(ms == 33);
++    CHECK(strength == 1.0f);
++}
+diff --git a/engine/runtime/tests/test_memory.cpp b/engine/runtime/tests/test_memory.cpp
+index 44dc2f1..0b2f7f3 100644
+--- a/engine/runtime/tests/test_memory.cpp
++++ b/engine/runtime/tests/test_memory.cpp
+@@ -216,3 +216,20 @@ TEST_CASE("memory: a device write marks the journal as one that cannot be undone
+     // The device write is not in the journal, so undoing cannot silently half-revert it.
+     CHECK(m.journal.size() == 1);
+ }
++
++TEST_CASE("memory: expansion memory answers in area 5 only as far as the port sized it") {
++    constexpr std::uint32_t at = DcMemory::kExpansionBase;
++    DcMemory m;
++    CHECK_FALSE(m.faults().total());
++    m.expansion.resize(0x1000);
++    m.write32(at, 0x12345678u);
++    m.write8(at + 0xFFFu, 0xABu);
++    CHECK(m.read32(at) == 0x12345678u);
++    CHECK(m.read16(at + 2) == 0x1234u);
++    CHECK(m.read8(at + 0xFFFu) == 0xABu);
++    CHECK(m.expansion[0] == 0x78u);
++    CHECK_FALSE(m.faults().total());
++    // One byte past the end, and an access that straddles it, are unmapped.
++    m.write8(at + 0x1000u, 1);
++    CHECK(m.faults().total());
++}
+-- 
+2.54.0 (Apple Git-157)
+

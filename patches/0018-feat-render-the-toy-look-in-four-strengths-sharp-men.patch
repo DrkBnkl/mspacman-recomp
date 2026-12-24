@@ -1,0 +1,645 @@
+From a4415b6cdc58b2e1bc6c4c795a4b8d794e4728fd Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:05:07 +0100
+Subject: [PATCH 18/21] feat(render): the toy look in four strengths, sharp
+ menu text; numbered cheats
+
+Also: macOS fullscreen on the current Space, and the overlay no longer draws its picture twice while the menu opens.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |  2 +-
+ docs/engine-changes.md                        |  2 +
+ engine/render/include/dream/render/look.h     | 12 ++++
+ engine/render/include/dream/render/vk/look.h  |  1 +
+ .../render/include/dream/render/vk/renderer.h | 11 +++-
+ engine/render/shaders/look.glsl               |  7 ++-
+ engine/render/shaders/look_final.frag         | 13 ++++-
+ engine/render/shaders/look_light.frag         | 20 ++++---
+ engine/render/shaders/look_normal.frag        | 25 +++++++-
+ engine/render/shaders/look_soft.frag          |  7 ++-
+ engine/render/src/look.cpp                    | 57 +++++++++++++++++++
+ engine/render/src/vk/look.cpp                 |  1 +
+ engine/render/src/vk/offscreen.cpp            |  2 +
+ engine/render/src/vk/renderer.cpp             | 30 +++++++++-
+ engine/render/src/vk/window.cpp               |  5 ++
+ engine/render/tests/test_look.cpp             | 19 +++++++
+ include/dreamcomp/port.h                      |  2 +
+ src/core.cpp                                  |  2 +
+ src/frontend/launcher.cpp                     |  3 +
+ src/frontend/menu_ui.cpp                      | 22 ++++++-
+ src/frontend/overlay.cpp                      |  7 +++
+ 21 files changed, 224 insertions(+), 26 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index b6d1d8b..f448981 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -41,7 +41,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ |---|---|---|
+ | Game (`settings/general`) | Original view (what its button switches, below), Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+-| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
++| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Model effect (Light / Medium / Strong / Extreme, setting `look_strength`; live), Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+ **Aspect ratio.** `aspect = original`: the console's 4:3 picture, black bars when the window is
+ wider or taller, never stretched. `aspect = expanded`: the game's view is widened to the window's
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 1471dd3..c1e9dde 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -112,6 +112,8 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/runtime/src/gdrom/track_file.cpp`, `engine/runtime/src/gdrom/cdda.cpp`, `engine/runtime/include/dream/runtime/gdrom/cdda.h`, `engine/runtime/tests/test_cdda.cpp` | A CD seek moves a replacement FLAC file along (past its end into the loop); outside its track the disc plays | Found in review: after a seek the file went on from its old place. Unit test; not known whether a title does this | not offered yet |
+ | 2026-12-22 | `engine/runtime/include/dream/runtime/mem/dc_memory.h`, `engine/runtime/src/mem/dc_memory.cpp`, `engine/runtime/tests/test_memory.cpp`, `engine/runtime/include/dream/runtime/system.h`, `engine/runtime/boot/boot_main.cpp` | `DcMemory::expansion`: memory in area 5 (0x94000000) that a port can size; `System::disc`: the inserted disc | A port that builds larger levels, or reads files from the disc itself, needs both; empty, area 5 stays unmapped | not offered yet |
+ | 2026-12-22 | `engine/runtime/src/maple/maple.cpp`, `engine/runtime/tests/test_maple.cpp` | The vibration pack's frequency counts half hertz, so one pulse lasts 2000 / (f + 1) ms | The pack reports 0x07 to 0x3B for its 4 to 30 Hz; pulses were half as long as they should be | not offered yet |
++| 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/include/dream/render/vk/renderer.h`, `engine/render/src/vk/look.cpp`, `engine/render/src/vk/offscreen.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/shaders/look.glsl`, `engine/render/shaders/look_final.frag`, `engine/render/shaders/look_light.frag`, `engine/render/shaders/look_normal.frag`, `engine/render/shaders/look_soft.frag`, `engine/render/tests/test_look.cpp` | The toy look: `strength` (thinner band in focus, deeper contact shadows, shadows cast by one lamp, contrast); `flat_text` keeps text drawn among the world on the 2D layer; blended figures write their depth and can be the focus; black stays black under glow and shine | dreamcomp setting `look_strength` = 1 to 4; 1 is the look as it was | not offered yet |
++| 2026-12-22 | `engine/render/src/vk/window.cpp` | macOS: fullscreen as a borderless window on the current Space | A Space of its own means a switch, during which another program can take the keyboard focus | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/render/include/dream/render/look.h b/engine/render/include/dream/render/look.h
+index f52979c..2094711 100644
+--- a/engine/render/include/dream/render/look.h
++++ b/engine/render/include/dream/render/look.h
+@@ -21,6 +21,12 @@ struct LookOptions {
+     Mode mode = Mode::Off;
+     // 1/w at or above this is the 2D layer: drawn after the look, untouched.
+     float hud_z = 0.2f;
++    // Text the game draws among the 3D world as many small untextured pieces of one depth (a menu
++    // over a scene) belongs to the 2D layer too.
++    bool flat_text = false;
++    // How much it looks like a model under a macro lens, 0 to 1: a thinner band in focus, deeper
++    // contact shadows, shadows cast by one lamp, stronger colours.
++    float strength = 0.0f;
+     // "Up" of the game's world as its camera sees it (x right, y down, z away), for the light.
+     float up[3] = {0.0f, -0.573f, -0.819f};
+     // Focal length over the height of the picture.
+@@ -35,6 +41,12 @@ inline LookOptions& look_options() {
+ // True when every vertex of the polygon is on the 2D layer.
+ bool on_hud_layer(const Frame& frame, const Polygon& p, float hud_z) noexcept;
+ 
++// The depths (1/w) at which the frame has such text, sorted. Empty when `flat_text` is off.
++std::vector<float> text_depths(const Frame& frame, const LookOptions& options);
++
++// True when the polygon is a piece of text at one of those depths.
++bool is_flat_text(const Frame& frame, const Polygon& p, const std::vector<float>& depths) noexcept;
++
+ // The distance (w) of what fills the middle of the screen, or 0 when the frame has no 3D world
+ // there: a menu, a film, a loading picture. Those are shown without the look.
+ float focus_distance(const Frame& frame, float hud_z);
+diff --git a/engine/render/include/dream/render/vk/look.h b/engine/render/include/dream/render/vk/look.h
+index e9aa838..2fa5123 100644
+--- a/engine/render/include/dream/render/vk/look.h
++++ b/engine/render/include/dream/render/vk/look.h
+@@ -45,6 +45,7 @@ private:
+         float view[4];
+         float up[4];
+         float step[4];
++        float model[4];
+     };
+     enum Target : unsigned { NormalA, NormalB, Light, Soft, GlowA, GlowB, kTargets };
+     enum Pass : unsigned { Normal, Blur, Lit, OutOfFocus, Glow, Final, kPasses };
+diff --git a/engine/render/include/dream/render/vk/renderer.h b/engine/render/include/dream/render/vk/renderer.h
+index f708f1e..fe20b95 100644
+--- a/engine/render/include/dream/render/vk/renderer.h
++++ b/engine/render/include/dream/render/vk/renderer.h
+@@ -75,8 +75,13 @@ public:
+     enum class Part : std::uint8_t { All, World, Hud };
+     Part part = Part::All;
+     float hud_z = 0.0f;
++    std::vector<float> text_z;  // depths of text among the world, on the 2D layer too (look.h)
+     // Smooth the grain out of the textures of the world's opaque polygons (dreamcomp, look.h).
+     bool smooth_world = false;
++    // After the world, write the depth of blended pixels that came out solid (dreamcomp). The look
++    // lights the picture by its depth: a figure drawn as a blended disc would otherwise be lit as
++    // the wall behind it and seem transparent.
++    bool solid_depth = false;
+     // Decodes and uploads every texture the frame needs. Call outside the render pass.
+     void prepare(VkCommandBuffer upload, const Frame& frame);
+     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
+@@ -98,10 +103,12 @@ private:
+         std::uint32_t dst_blend : 3;  // TSP DstInstr
+         std::uint32_t blend : 1;      // blending on at all (the translucent list)
+         std::uint32_t shadow : 1;     // PCW Shadow: modifier volumes darken it (opaque lists)
+-        std::uint32_t padding : 18;
++        std::uint32_t depth_only : 1;  // no colour: the look's depth of solid blended pixels
++        std::uint32_t padding : 17;
+         std::uint32_t bits() const noexcept {
+             return depth_mode | (depth_write << 3) | (cull_mode << 4) | (src_blend << 6) |
+-                   (dst_blend << 9) | (blend << 12) | (shadow << 13);
++                   (dst_blend << 9) | (blend << 12) | (shadow << 13) |
++                   (depth_only << 14);
+         }
+         bool operator==(const PipelineKey& o) const noexcept { return bits() == o.bits(); }
+     };
+diff --git a/engine/render/shaders/look.glsl b/engine/render/shaders/look.glsl
+index 868f51b..64d6673 100644
+--- a/engine/render/shaders/look.glsl
++++ b/engine/render/shaders/look.glsl
+@@ -2,7 +2,8 @@
+ layout(push_constant) uniform Push {
+     vec4 view;   // xy: half the view's width and height at distance 1; zw: a texel of the full size
+     vec4 up;     // xyz: the world's up; w: the focus distance
+-    vec4 step_;  // xy: blur direction in texture coordinates; z: 1 = plastic; w: strength
++    vec4 step_;  // xy: blur direction in texture coordinates; z: 1 = plastic; w: what counts as bright
++    vec4 model;  // x: LookOptions::strength
+ } push;
+ layout(set = 0, binding = 0) uniform sampler2D tex0;
+ layout(set = 0, binding = 1) uniform sampler2D tex1;
+@@ -18,6 +19,10 @@ float distance_of(float depth) {
+ vec3 position(vec2 uv, float z) {
+     return vec3((uv * 2.0 - 1.0) * push.view.xy, 1.0) * z;
+ }
++// Towards the lamp over the table: from above, the left and the viewer.
++vec3 lamp() {
++    return normalize(push.up.xyz * 0.8 + vec3(-0.45, 0.0, -0.35));
++}
+ // From the nearer neighbour on each axis, so an edge does not bend the surface beside it.
+ vec3 normal_at(sampler2D depth, vec2 uv, vec3 p) {
+     const vec2 t = push.view.zw;
+diff --git a/engine/render/shaders/look_final.frag b/engine/render/shaders/look_final.frag
+index bc92172..6e55bc4 100644
+--- a/engine/render/shaders/look_final.frag
++++ b/engine/render/shaders/look_final.frag
+@@ -4,17 +4,24 @@
+ // Sharp and soft picture together, the glow, colours, and darker corners.
+ void main() {
+     const vec4 sharp = textureLod(tex0, v_uv, 0);
++    const float strength = push.model.x;
+     const vec4 soft = textureLod(tex1, v_uv, 0);
+     vec3 c = mix(sharp.rgb, soft.rgb, smoothstep(0.03, 0.22, max(sharp.a, soft.a * 0.9)));
+-    c += textureLod(tex2, v_uv, 0).rgb * 0.55;
++    // Glow and shine add light. On black (eyes) that looks as if the background showed through, so
++    // dark places take only a little of it.
++    const float dark = smoothstep(0.0, 0.05, max(c.r, max(c.g, c.b)));
++    c += textureLod(tex2, v_uv, 0).rgb * 0.55 * mix(0.06, 1.0, dark);
+     c *= 1.18;
+     c = c * (1.0 + c * 0.35) / (1.0 + c * 0.60);
+     const float grey = dot(c, vec3(0.25, 0.65, 0.10));
+-    c = clamp(mix(vec3(grey), c, push.step_.z > 0.5 ? 1.30 : 1.15), 0.0, 1.0);
++    c = clamp(mix(vec3(grey), c, (push.step_.z > 0.5 ? 1.30 : 1.15) + 0.08 * strength), 0.0, 1.0);
+     c = pow(c, vec3(1.0 / 2.2));
++    // Painted models under a lamp: more contrast, warm where it is light, cool where it is dark.
++    c = mix(c, c * c * (3.0 - 2.0 * c), 0.28 * strength);
++    c *= mix(vec3(1.0), mix(vec3(0.94, 0.98, 1.06), vec3(1.03, 1.01, 0.97), smoothstep(0.15, 0.75, grey)), strength);
+     c += 0.035 * pow(1.0 - c, vec3(3.0)) * vec3(0.9, 0.9, 1.2);
+     const vec2 q = v_uv * 2.0 - 1.0;
+-    c *= 1.0 - 0.30 * clamp(dot(q * q, vec2(0.55, 0.45)) - 0.35, 0.0, 1.0);
++    c *= 1.0 - mix(0.30, 0.50, strength) * clamp(dot(q * q, vec2(0.55, 0.45)) - 0.35, 0.0, 1.0);
+     // Half a step of noise, so soft gradients show no bands.
+     c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+     o = vec4(c, 1.0);
+diff --git a/engine/render/shaders/look_light.frag b/engine/render/shaders/look_light.frag
+index 3184350..3ce9e07 100644
+--- a/engine/render/shaders/look_light.frag
++++ b/engine/render/shaders/look_light.frag
+@@ -20,16 +20,17 @@ void main() {
+         weight += w;
+     }
+     soft /= weight;
+-    const float taken = soft.a;
+-    c *= 1.0 - clamp(taken * 2.4, 0.0, 0.62) * vec3(0.85, 1.0, 0.95);
++    const float taken = soft.a, strength = push.model.x;
++    c *= 1.0 - clamp(taken * mix(2.4, 3.2, strength), 0.0, mix(0.62, 0.74, strength)) * vec3(0.85, 1.0, 0.95);
+     // Sharp around the figure, soft in front of it, behind it and towards the picture's edges.
+-    const float away = clamp(abs(log(z / push.up.w)) * 1.7 - 0.22, 0.0, 1.0) * 0.6 +
+-                       clamp(abs(v_uv.y * 2.0 - 1.0) - 0.45, 0.0, 1.0) * 0.8;
++    const float away = clamp(abs(log(z / push.up.w)) * mix(1.7, 4.5, strength) - mix(0.22, 0.30, strength), 0.0, 1.0) *
++                           mix(0.6, 0.9, strength) +
++                       clamp(abs(v_uv.y * 2.0 - 1.0) - mix(0.45, 0.30, strength), 0.0, 1.0) * mix(0.8, 1.0, strength);
+     if (push.step_.z > 0.5) {
+         const vec3 p = position(v_uv, z), up = push.up.xyz;
+         const vec3 n = normal_at(tex1, v_uv, p), nb = normalize(soft.xyz);
+         const vec3 v = -normalize(p);
+-        const vec3 l = normalize(up * 0.8 + vec3(-0.45, 0.0, -0.35));
++        const vec3 l = lamp();
+         c *= (0.62 + 0.62 * clamp(dot(nb, l), 0.0, 1.0)) * 1.05;
+         const float facing = clamp(dot(nb, v), 0.0, 1.0);
+         const float spot = clamp(dot(nb, normalize(l + v)), 0.0, 1.0);
+@@ -38,12 +39,15 @@ void main() {
+         const float open_ = (1.0 - clamp(taken * 3.0, 0.0, 1.0)) * (1.0 - 0.9 * smoothstep(0.1, 0.5, away));
+         // The sharp spot needs a rounded place to sit on; a big flat face would light up whole.
+         const float bend = length(nb - n);
+-        const float shine = 0.60 * pow(spot, 80.0) * smoothstep(0.02, 0.15, bend) + 0.05 * pow(spot, 10.0) + 0.035 * window +
+-                            0.12 * pow(1.0 - facing, 3.0);
+-        c += shine * open_ * 0.5 * vec3(1.0, 0.97, 0.9);
++        const float sheen = 0.05 * pow(spot, 10.0) + 0.035 * window + 0.12 * pow(1.0 - facing, 3.0);
++        const float own = smoothstep(0.0, 0.03, max(c.r, max(c.g, c.b)));  // black stays black
++        c += (0.30 * pow(spot, 80.0) * smoothstep(0.02, 0.15, bend) + 0.5 * mix(0.05, 1.0, own) * sheen) * open_ *
++             vec3(1.0, 0.97, 0.9);
+         // Rounded edges catch the light.
+         const float edge = min(bend, 0.7) * clamp(dot(nb, up) - 0.35, 0.0, 1.0);
+         c += edge * 0.28 * open_ * sqrt(c);
+     }
++    else if (strength > 0.0)
++        c *= mix(1.0, 0.66 + 0.52 * clamp(dot(normalize(soft.xyz), lamp()), 0.0, 1.0), strength);
+     o = vec4(c, clamp(away, 0.0, 1.0));
+ }
+diff --git a/engine/render/shaders/look_normal.frag b/engine/render/shaders/look_normal.frag
+index 12a9226..308417b 100644
+--- a/engine/render/shaders/look_normal.frag
++++ b/engine/render/shaders/look_normal.frag
+@@ -12,16 +12,35 @@ void main() {
+     // that the blur after this evens out.
+     const ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+     const float turn = float((cell.x * 5 + cell.y * 11 + cell.x * cell.y * 3) & 15) / 16.0;
+-    const float reach = 0.13 * push.view.y * z;
++    const float strength = push.model.x;
++    const float reach = mix(0.13, 0.20, strength) * push.view.y * z;
+     const float aspect = push.view.y / push.view.x;
+     float taken = 0.0;
+     for (int i = 0; i < 12; ++i) {
+         const float a = (float(i) + turn) * 2.39996;
+-        const float r = 0.065 * sqrt((float(i) + 0.3 + 0.7 * turn) / 12.0);
++        const float r = mix(0.065, 0.10, strength) * sqrt((float(i) + 0.3 + 0.7 * turn) / 12.0);
+         const vec2 at = uv + vec2(cos(a) * aspect, sin(a)) * r;
+         const vec3 v = position(at, distance_of(textureLod(tex0, at, 0).r)) - p;
+         const float len = length(v) + 1e-4;
+         taken += clamp(dot(v, n) / len - 0.12, 0.0, 1.0) * clamp(1.4 - len / (reach * 1.3), 0.0, 1.0);
+     }
+-    o = vec4(n, taken / 12.0);
++    taken /= 12.0;
++    if (strength > 0.0) {
++        // The shadow of one lamp: is something between here and the light? Lengths in halves of
++        // the picture's height at the distance in focus.
++        const float unit = push.view.y * push.up.w;
++        const vec3 l = lamp();
++        float covered = 0.0;
++        for (int i = 0; i < 16; ++i) {
++            const float along = (float(i) + 0.2 + 0.8 * turn) / 16.0;
++            const vec3 q = p + n * 0.012 * unit + l * along * 0.42 * unit;
++            const vec2 at = q.xy / (q.z * push.view.xy) * 0.5 + 0.5;
++            const float behind = q.z - distance_of(textureLod(tex0, at, 0).r);
++            const float hit = smoothstep(0.006, 0.02, behind / unit) * (1.0 - smoothstep(0.22, 0.32, behind / unit));
++            covered = max(covered, hit * (1.0 - 0.55 * along));
++        }
++        // Faces turned away from the lamp are dark already.
++        taken += 0.17 * strength * covered * smoothstep(0.0, 0.25, dot(n, l));
++    }
++    o = vec4(n, taken);
+ }
+diff --git a/engine/render/shaders/look_soft.frag b/engine/render/shaders/look_soft.frag
+index 0330fce..0aa01d3 100644
+--- a/engine/render/shaders/look_soft.frag
++++ b/engine/render/shaders/look_soft.frag
+@@ -8,10 +8,11 @@ void main() {
+     const float aspect = push.view.y / push.view.x;
+     vec4 sum = vec4(c.rgb, c.a) * 0.6;
+     float weight = 0.6;
+-    const float radius = 0.0165 * c.a;
+-    for (int i = 0; i < 20; ++i) {
++    const float radius = mix(0.0165, 0.036, push.model.x) * c.a;
++    const int count = int(mix(20.0, 56.0, push.model.x));  // a wide blur needs more looks, or it shows grain
++    for (int i = 0; i < count; ++i) {
+         const float a = float(i) * 2.39996;
+-        const float r = radius * sqrt((float(i) + 0.5) / 20.0);
++        const float r = radius * sqrt((float(i) + 0.5) / float(count));
+         const vec4 s = textureLod(tex0, v_uv + vec2(cos(a) * aspect, sin(a)) * r, 0);
+         const float w = 0.08 + clamp(s.a / max(c.a, 0.02), 0.0, 1.0);
+         sum += s * w;
+diff --git a/engine/render/src/look.cpp b/engine/render/src/look.cpp
+index 88d85ee..2a86a1c 100644
+--- a/engine/render/src/look.cpp
++++ b/engine/render/src/look.cpp
+@@ -13,6 +13,51 @@ bool on_hud_layer(const Frame& frame, const Polygon& p, float hud_z) noexcept {
+     return p.count > 0;
+ }
+ 
++namespace {
++
++// A letter's piece: untextured, every vertex at the same depth, no larger than a big letter.
++bool text_piece(const Frame& frame, const Polygon& p) noexcept {
++    if ((p.pcw & 0x8u) != 0 || p.count < 3)
++        return false;
++    const Vertex& a = frame.vertices[p.first];
++    float x0 = a.x, x1 = a.x, y0 = a.y, y1 = a.y;
++    for (std::uint32_t i = 1; i < p.count; ++i) {
++        const Vertex& v = frame.vertices[p.first + i];
++        if (v.z != a.z)
++            return false;
++        x0 = std::min(x0, v.x), x1 = std::max(x1, v.x);
++        y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
++    }
++    return x1 - x0 <= 64.0f && y1 - y0 <= 64.0f;
++}
++
++}  // namespace
++
++std::vector<float> text_depths(const Frame& frame, const LookOptions& options) {
++    std::vector<float> all, out;
++    if (!options.flat_text)
++        return out;
++    for (const auto& list : frame.lists)
++        for (const Polygon& p : list)
++            if (text_piece(frame, p) && frame.vertices[p.first].z < options.hud_z)
++                all.push_back(frame.vertices[p.first].z);
++    std::sort(all.begin(), all.end());
++    // A short word is already some twenty pieces; a stray triangle facing the camera is not text.
++    constexpr std::ptrdiff_t kPieces = 12;
++    for (auto it = all.begin(); it != all.end();) {
++        const auto end = std::upper_bound(it, all.end(), *it);
++        if (end - it >= kPieces)
++            out.push_back(*it);
++        it = end;
++    }
++    return out;
++}
++
++bool is_flat_text(const Frame& frame, const Polygon& p, const std::vector<float>& depths) noexcept {
++    return !depths.empty() && text_piece(frame, p) &&
++           std::binary_search(depths.begin(), depths.end(), frame.vertices[p.first].z);
++}
++
+ float focus_distance(const Frame& frame, float hud_z) {
+     std::vector<float> middle;
+     unsigned solid = 0;
+@@ -30,6 +75,18 @@ float focus_distance(const Frame& frame, float hud_z) {
+     // A handful of tilted pieces is a picture with an effect, not a world.
+     if (solid < 40 || middle.size() < 8)
+         return 0.0f;
++    // A figure drawn as a blended disc that faces the camera, in the middle: that is who to look at.
++    for (const Polygon& p : frame.lists[static_cast<unsigned>(ListType::Translucent)]) {
++        if (p.count != 4 || !(p.pcw & 0x8u))
++            continue;
++        const Vertex &a = frame.vertices[p.first], &d = frame.vertices[p.first + 3];
++        bool flat = a.z > 0.0f && a.z < hud_z;
++        for (std::uint32_t i = 1; i < 4; ++i) flat = flat && frame.vertices[p.first + i].z == a.z;
++        const float w = std::fabs(d.x - a.x), h = std::fabs(d.y - a.y);
++        const float x = 0.5f * (a.x + d.x), y = 0.5f * (a.y + d.y);
++        if (flat && w >= 40.0f && w <= 200.0f && h >= 40.0f && h <= 200.0f && x > 200 && x < 440 && y > 160 && y < 320)
++            return 1.0f / a.z;
++    }
+     const auto mid = middle.begin() + static_cast<std::ptrdiff_t>(middle.size() / 2);
+     std::nth_element(middle.begin(), mid, middle.end());
+     return 1.0f / *mid;
+diff --git a/engine/render/src/vk/look.cpp b/engine/render/src/vk/look.cpp
+index ddc2180..d577a11 100644
+--- a/engine/render/src/vk/look.cpp
++++ b/engine/render/src/vk/look.cpp
+@@ -331,6 +331,7 @@ void LookPasses::record(VkCommandBuffer cmd, const LookOptions& options, float f
+     std::copy_n(options.up, 3, push_.up);
+     push_.up[3] = focus;
+     push_.step[2] = options.mode == LookOptions::Mode::Toy ? 1.0f : 0.0f;
++    push_.model[0] = std::clamp(options.strength, 0.0f, 1.0f);
+     // Blur widths follow the picture's height, so every resolution looks the same.
+     const float x = h / w, edge = 0.0033f, glow = 0.0083f;
+     step(cmd, 0, Normal, NormalA, 0, 0, 0);
+diff --git a/engine/render/src/vk/offscreen.cpp b/engine/render/src/vk/offscreen.cpp
+index 7e1300d..98de457 100644
+--- a/engine/render/src/vk/offscreen.cpp
++++ b/engine/render/src/vk/offscreen.cpp
+@@ -265,6 +265,8 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+         focus_ = 0.0f;
+     }
+     renderer.hud_z = look.hud_z;
++    renderer.text_z = looked_ ? text_depths(frame, look) : std::vector<float>{};
++    renderer.solid_depth = looked_;
+     renderer.smooth_world = looked_ && look.mode == LookOptions::Mode::Toy;
+ 
+     renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+diff --git a/engine/render/src/vk/renderer.cpp b/engine/render/src/vk/renderer.cpp
+index 9a14abe..5746fb1 100644
+--- a/engine/render/src/vk/renderer.cpp
++++ b/engine/render/src/vk/renderer.cpp
+@@ -303,6 +303,8 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
+     VkPipelineColorBlendAttachmentState blend{};
+     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
++    if (key.depth_only)
++        blend.colorWriteMask = 0;
+     if (key.blend) {
+         blend.blendEnable = VK_TRUE;
+         blend.srcColorBlendFactor = src_factor(key.src_blend);
+@@ -469,6 +471,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+         bool alpha_test;
+         std::uint32_t first, count;  // vertices drawn: the whole strip, or one triangle of it
+         bool odd;                    // a strip's odd triangle: its winding is reversed
++        bool depth_only = false;
+     };
+     std::vector<Item> items;
+     // Translucent geometry with the hardware's autosort is drawn per triangle (dreamcomp). The
+@@ -480,7 +483,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+     const bool per_triangle = geometry.autosort && !std::getenv("DREAM_STRIP_SORT");
+     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
+         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
+-            if (part != Part::All && on_hud_layer(frame, p, hud_z) != (part == Part::Hud))
++            if (part != Part::All &&
++                (on_hud_layer(frame, p, hud_z) || is_flat_text(frame, p, text_z)) != (part == Part::Hud))
+                 continue;
+             if (blended && per_triangle && p.count > 3) {
+                 for (std::uint32_t i = 0; i + 2 < p.count; ++i) {
+@@ -550,6 +554,20 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+         }
+     }
+ 
++    if (solid_depth && part == Part::World) {
++        const std::size_t end = items.size();
++        for (std::size_t i = translucent_start; i < end; ++i) {
++            Item item = items[i];
++            // Only "source over" blending covers what is behind it, with plain (4) or premultiplied
++            // (1) colour.
++            const std::uint32_t src = tsp_src_instr(item.poly->tsp) & 7u;
++            if ((src != 4u && src != 1u) || (tsp_dst_instr(item.poly->tsp) & 7u) != 5u)
++                continue;
++            item.depth_only = true;
++            items.push_back(item);
++        }
++    }
++
+     // User tile clip (dreamcomp, as Flycast's SetTileClip): mode 2 scissors to the rectangle,
+     // mode 3 discards inside it in the shader. Guest pixels to the target's.
+     const float sx = static_cast<float>(target.width) / geometry.width;
+@@ -606,6 +624,9 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+         key.src_blend = tsp_src_instr(p.tsp) & 7u;
+         key.dst_blend = tsp_dst_instr(p.tsp) & 7u;
+         key.shadow = (stencil_ && !item.blended) ? pcw_shadow(p.pcw) : 0u;
++        key.depth_only = item.depth_only ? 1u : 0u;
++        if (item.depth_only)
++            key.depth_write = 1u;
+         key.padding = 0;
+         VkPipeline pipeline = pipeline_for(key);
+         if (!pipeline)
+@@ -638,6 +659,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+         // block; an untextured header's offset word is unused).
+         if (pcw_offset(p.pcw) && pcw_texture(p.pcw))
+             push.mode |= 16;
++        if (item.depth_only)
++            push.mode |= 32;
+         if (item.alpha_test) {
+             push.mode |= 32;
+             ++punch_through_polygons;
+@@ -664,9 +687,9 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+         }
+         // Fog control in bits 7-8 (2 = none).
+         push.mode |= static_cast<std::int32_t>((fog_off ? 2u : (tsp_fog_control(p.tsp) & 3u)) << 7);
+-        if (item.blended)
++        if (item.blended && !item.depth_only)
+             ++blended_polygons;
+-        push.alpha_ref = geometry.alpha_ref;
++        push.alpha_ref = item.depth_only ? 0.8f : geometry.alpha_ref;
+         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                            0, sizeof push, &push);
+         vkCmdDraw(cmd, item.count, 1, item.first, 0);
+@@ -936,6 +959,7 @@ void Renderer::use_pipeline_cache(const std::string& path) {
+         k.src_blend = (bits >> 6) & 7u;
+         k.dst_blend = (bits >> 9) & 7u;
+         k.blend = (bits >> 12) & 1u;
++        k.depth_only = (bits >> 14) & 1u;
+         if (pipeline_for(k))
+             ++prewarmed;
+     }
+diff --git a/engine/render/src/vk/window.cpp b/engine/render/src/vk/window.cpp
+index b4bc2c8..9b5b155 100644
+--- a/engine/render/src/vk/window.cpp
++++ b/engine/render/src/vk/window.cpp
+@@ -75,6 +75,11 @@ bool Window::create(const char* title, int width, int height, bool want_validati
+     // be a poor trade.
+     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+         SDL_ClearError();
++    // macOS (dreamcomp): fullscreen as a borderless window on the current Space. A Space of its own
++    // means a switch, during which another program (a menu bar tool that redraws its overlay) can
++    // take the keyboard focus: the game then runs on in fullscreen and hears no key. The variable
++    // SDL_VIDEO_MAC_FULLSCREEN_SPACES still wins over this.
++    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+     if (!SDL_Init(SDL_INIT_VIDEO)) {
+         error_ = std::string("SDL_Init: ") + SDL_GetError();
+         return false;
+diff --git a/engine/render/tests/test_look.cpp b/engine/render/tests/test_look.cpp
+index 1bb1c35..c4f43f6 100644
+--- a/engine/render/tests/test_look.cpp
++++ b/engine/render/tests/test_look.cpp
+@@ -66,3 +66,22 @@ TEST_CASE("the focus is the middle of the world, and a flat picture has none") {
+     for (int i = 0; i < 60; ++i) add(picture, ListType::Opaque, 300, 200, 0.001f, 0.0f);
+     CHECK(focus_distance(picture, 0.2f) == 0.0f);
+ }
++
++TEST_CASE("text of small flat pieces in the world is found by its depth") {
++    Frame f;
++    for (int i = 0; i < 60; ++i) add(f, ListType::Opaque, 300, 200, 0.001f, 0.0000001f);  // world
++    for (int i = 0; i < 3; ++i) add(f, ListType::Opaque, 300, 200, 0.003f, 0.0f);  // stray triangles
++    for (int i = 0; i < 20; ++i) add(f, ListType::Opaque, 300, 200, 0.002f, 0.0f);  // a word
++    LookOptions o;
++    CHECK(text_depths(f, o).empty());
++    o.flat_text = true;
++    const auto depths = text_depths(f, o);
++    REQUIRE(depths.size() == 1);
++    CHECK(depths[0] == 0.002f);
++    auto& list = f.lists[static_cast<unsigned>(ListType::Opaque)];
++    CHECK(is_flat_text(f, list.back(), depths));
++    CHECK_FALSE(is_flat_text(f, list.front(), depths));
++    CHECK_FALSE(is_flat_text(f, list[60], depths));
++    list.back().pcw |= 0x8u;  // a textured piece is not text
++    CHECK_FALSE(is_flat_text(f, list.back(), depths));
++}
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 20ced94..2f1eaf7 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -76,6 +76,7 @@ struct PortInfo {
+     struct LookRule {
+         bool enabled = false;
+         float hud_z = 0.2f;                       // 1/w at or above this is the 2D layer
++        bool flat_text = false;                   // so is text of small untextured pieces in the world
+         float up[3] = {0.0f, -0.573f, -0.819f};   // the world's up in view space (y down, z away)
+         float focal = 1.45f;                      // focal length over the picture's height
+     };
+@@ -96,6 +97,7 @@ struct PortInfo {
+         const char* key;   // the setting, e.g. "cheat_lives"
+         const char* name;  // in the menu
+         const char* help;
++        unsigned steps = 0;  // more than on/off: a row with Off, 1, 2 ... steps (get_int)
+     };
+     const Cheat* cheats = nullptr;
+     unsigned cheat_count = 0;
+diff --git a/src/core.cpp b/src/core.cpp
+index 48c4756..0d28c09 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -921,8 +921,10 @@ private:
+         look.mode = wanted == "toy"         ? Look::Mode::Toy
+                     : wanted == "miniature" ? Look::Mode::Miniature
+                                             : Look::Mode::Off;
++        look.strength = static_cast<float>(std::clamp(g_settings.get_int("look_strength", 2), 1, 4) - 1) / 3.0f;
+         if (g_port) {
+             look.hud_z = g_port->look.hud_z;
++            look.flat_text = g_port->look.flat_text;
+             look.focal = g_port->look.focal;
+             std::copy_n(g_port->look.up, 3, look.up);
+         }
+diff --git a/src/frontend/launcher.cpp b/src/frontend/launcher.cpp
+index ea32225..a398bdc 100644
+--- a/src/frontend/launcher.cpp
++++ b/src/frontend/launcher.cpp
+@@ -71,6 +71,9 @@ public:
+     explicit Launcher(const LaunchContext& ctx) : ctx_(ctx) {}
+ 
+     bool open(std::string* error, bool hidden) {
++        // Read when video starts, which is here: fullscreen stays on the current Space
++        // (engine/render/src/vk/window.cpp says why).
++        SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+             *error = std::string("SDL video: ") + SDL_GetError();
+             return false;
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 40e72e3..360aa19 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -674,10 +674,20 @@ std::string MenuUi::tab_general() {
+                        true);
+     }
+     if (cfg_.port && cfg_.port->cheats) {
+-        s += section("Cheats");
++        s += section("Help and cheats");
+         for (unsigned i = 0; i < cfg_.port->cheat_count; ++i) {
+             const auto& c = cfg_.port->cheats[i];
+-            s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
++            if (!c.steps) {
++                s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
++                continue;
++            }
++            const int now = std::max(draft_.get_int(c.key, 0), 0);
++            std::vector<Choice> choices{{"0", "Off"}};
++            for (unsigned n = 1; n <= c.steps; ++n)
++                choices.push_back({std::to_string(n), std::to_string(n)});
++            if (now > static_cast<int>(c.steps))  // a larger number written into the file
++                choices.push_back({std::to_string(now), std::to_string(now)});
++            s += row_radio(c.key, c.name, choices, std::to_string(now), c.help, true);
+         }
+     }
+     s += section("System");
+@@ -950,6 +960,14 @@ std::string MenuUi::tab_graphics() {
+                        "touch, blur in front and behind, richer colours.<br/><br/><b>Toy</b> also "
+                        "smooths the surfaces and makes them shine like plastic.<br/><br/>Both need a "
+                        "faster graphics card. If the game slows down, lower the resolution.",
++                       true) +
++             row_radio("look_strength", "Model effect",
++                       {{"1", "Light"}, {"2", "Medium"}, {"3", "Strong"}, {"4", "Extreme"}},
++                       std::to_string(std::clamp(draft_.get_int("look_strength", 2), 1, 4)),
++                       "How much <b>Miniature</b> and <b>Toy</b> look like a model on a table, seen "
++                       "through a macro lens: a thinner band in focus, deeper shadows and stronger "
++                       "colours with every step.<br/><br/>With Extreme, things far from the middle "
++                       "are very soft and harder to make out.",
+                        true);
+     s += row_radio("scanlines", "Scanlines",
+                    {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index 8d205d9..8c7d9b4 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -703,6 +703,13 @@ struct Overlay::Impl {
+         run_guest_actions();
+         if (!open.load() || !px || w == 0 || h == 0)
+             return;
++        {
++            // Only a scripted screenshot is drawn into the frame. While the window-sized image is
++            // still being made, asking for this one as well had the worker draw both in turn.
++            std::lock_guard<std::mutex> lock(q);
++            if (!shot_pending)
++                return;
++        }
+         const DrawMode mode{w, h, vw, vh, true};
+         take_image(mode);
+         if (shown.mode != mode || shown.px.empty())
+-- 
+2.54.0 (Apple Git-157)
+

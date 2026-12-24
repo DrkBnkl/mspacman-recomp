@@ -1,0 +1,45 @@
+From 2081ecfb62f9d357f935dfbcb45e707470546ff0 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:40:27 +0100
+Subject: [PATCH 04/21] fix(frontend): build with SDL older than 3.4
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md       | 2 ++
+ src/frontend/window_icon.cpp | 6 ++++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 42e186d..e3d7268 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -102,6 +102,8 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-10-16 | `engine/render/include/dream/render/vk/present.h`, `engine/runtime/boot/boot_main.cpp` | `Presenter::forget_views()`, called when the render target is rebuilt (aspect or scale applied in game): the presenter's descriptor sets cached views by handle, and a rebuilt target's view can reuse the destroyed one's handle value, so the set went on sampling freed memory | PS5: a GPU page fault (TCP read of an unmapped page) on the third aspect change in game (Original -> Expanded -> Original). After: five changes on the console without a fault. Desktop drivers did not fault, but the read was undefined there too | PR #7 (2026-10-16) |
+ | 2026-10-16 | `engine/runtime/boot/boot_main.cpp` | `DREAM_NO_MENU=1`: the pad's Back button never opens the controls screen | The PS5 title has fixed settings and no menu | not offered yet |
+ | 2026-12-21 | `engine/translator/src/emit/emit.cpp`, `engine/translator/tests/test_emit.cpp` | A delay slot that is already a block of its own is not written again after its owning branch, and the owner's not-taken path goes to the block after the pair | Ms. Pac-Man Maze Madness 0x8c0ba95c: duplicate label, generated code did not compile | not offered yet |
++| 2026-12-21 | `engine/render` texture code, `engine/runtime/boot/boot_main.cpp` | Stride textures read rows at TEXT_CONTROL's pitch | Ms. Pac-Man Maze Madness: Sofdec video sheared | danielgomesvieira2000/dreamcomp pull request 12 |
++| 2026-12-21 | `engine/runtime` gdrom/cdda, hle/bios, aica/mixer | CD audio playback, status and mixing | Ms. Pac-Man Maze Madness: music is on CD tracks | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/src/frontend/window_icon.cpp b/src/frontend/window_icon.cpp
+index e8b1098..5f0b57b 100644
+--- a/src/frontend/window_icon.cpp
++++ b/src/frontend/window_icon.cpp
+@@ -13,7 +13,13 @@ void apply_port_icon(void* sdl_window) {
+     if (!sdl_window || !port_icon(&png, &size))
+         return;
+     SDL_IOStream* io = SDL_IOFromConstMem(png, size);
++#if SDL_VERSION_ATLEAST(3, 4, 0)
+     SDL_Surface* surface = io ? SDL_LoadPNG_IO(io, true) : nullptr;
++#else  // no PNG reader before SDL 3.4: the window keeps the default icon
++    if (io)
++        SDL_CloseIO(io);
++    SDL_Surface* surface = nullptr;
++#endif
+     if (!surface) {
+         std::printf("dreamcomp: window icon: %s\n", SDL_GetError());
+         return;
+-- 
+2.54.0 (Apple Git-157)
+

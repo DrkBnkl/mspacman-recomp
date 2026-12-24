@@ -1,0 +1,53 @@
+From 402a164e647234399b94afa6ae7f0e9a2ba5b118 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 12:58:35 +0100
+Subject: [PATCH 15/21] feat(port): let a port ask whether the soft effects are
+ in effect
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include/dreamcomp/port.h | 3 +++
+ src/core.cpp             | 6 +++++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 8ec7a1a..20ced94 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -108,6 +108,9 @@ struct PortInfo {
+ 
+ const PortInfo* port();
+ Settings& settings();
++// Whether the softened effects are in effect: the setting, or the console's sound while the
++// original view is on.
++bool soft_effects();
+ 
+ struct RegisterPort {
+     explicit RegisterPort(const PortInfo& info);
+diff --git a/src/core.cpp b/src/core.cpp
+index 4145bcb..48c4756 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -139,6 +139,10 @@ std::string in_effect(const std::string& key, const std::string& def) {
+     return g_settings.get(key, def);
+ }
+ 
++}  // namespace
++bool soft_effects() { return in_effect("effects", "soft") == "soft"; }
++namespace {
++
+ int music_level() {
+     return in_effect("music", "new") == "off" ? 0 : std::clamp(g_settings.get_int("music_volume", 100), 0, 100);
+ }
+@@ -868,7 +872,7 @@ public:
+         if (hc.set_new_music)
+             hc.set_new_music(in_effect("music", "new") != "original");
+         if (hc.set_soft_effects)
+-            hc.set_soft_effects(in_effect("effects", "soft") == "soft");
++            hc.set_soft_effects(soft_effects());
+         // Resolution: the render target is rebuilt at the next vblank (no restart).
+         if (hc.set_render_scale)
+             hc.set_render_scale(static_cast<unsigned>(
+-- 
+2.54.0 (Apple Git-157)
+

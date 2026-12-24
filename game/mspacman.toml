@@ -1,0 +1,228 @@
+# Ms. Pac-Man Maze Madness (USA), T1404N V1.000. Messwerte: docs/PLAN.md, docs/FINDINGS.md
+
+[game]
+id = "mspacman"
+title = "Ms. Pac-Man Maze Madness"
+region = "USA"
+product = "T1404N"
+
+[disc]
+sha1_1st_read = "b7aa7007cb4646f0fdb9d779f1acf8a082e93ce9"
+
+[binary]
+path = "extracted/fs/1ST_READ.BIN"
+load_address = 0x8C010000
+link_address = 0x8C010000   # 16.555 Zeiger mit 0x8C gegen 29 mit 0x0C
+entry = 0x8C010000
+
+# Katana kopiert seine Interrupt-Routinen beim Start unter die Ladeadresse (--suggest-config, 21.12.2026).
+[[relocations]]  # RAM 0x8c000000 reproduces image 0x8c04c544 for 52 bytes
+source = 0x8C04C544
+size = 0x34
+dest = 0x8C000000
+[[relocations]]  # RAM 0x8c000100 reproduces image 0x8c04c4b0 for 52 bytes
+source = 0x8C04C4B0
+size = 0x34
+dest = 0x8C000100
+[[relocations]]  # RAM 0x8c000400 reproduces image 0x8c04c4b0 for 52 bytes
+source = 0x8C04C4B0
+size = 0x34
+dest = 0x8C000400
+[[relocations]]  # RAM 0x8c000600 reproduces image 0x8c04c4e8 for 88 bytes
+source = 0x8C04C4E8
+size = 0x58
+dest = 0x8C000600
+
+# Breitbild, Spielhilfen und Soundeffekte, siehe src/mspacman.cpp
+[hooks]
+0x8C065B40 = "load_on@entry"
+0x8C067040 = "level_textures@entry"
+0x8C06C940 = "draw_level@entry"
+0x8C075580 = "perspective"
+0x8C0AFBE0 = "lose_energy@entry"
+0x8C0B6F80 = "load_area@entry"
+0x8C0B9220 = "area_setup@entry"
+0x8C0CF880 = "level_record@entry"
+0x8C0CF8E0 = "count_stars@entry"
+0x8C0E8F40 = "sound_pitch@entry"
+0x8C0FDD00 = "sound_start@entry"
+0x8C0FE520 = "mix_adpcm@entry"
+0x8C0FE740 = "mix_pcm@entry"
+
+# Nur ueber Zeiger erreichte Funktionen, aus Testlaeufen (--suggest-config).
+[functions]
+extra = [
+  0x8C04E0DE,
+  0x8C04E0E8,
+  0x8C05F050,
+  0x8C05F09A,
+  0x8C05F12C,
+  0x8C05F136,
+  0x8C05F172,
+  0x8C05F1EA,
+  0x8C05F27E,
+  0x8C05F28E,
+  0x8C0799F0,
+  0x8C079A08,
+  0x8C079A20,
+  0x8C079A60,
+  0x8C079A78,
+  0x8C079AA0,
+  0x8C079AB8,
+  0x8C07CC00,
+  0x8C07CCA0,
+  0x8C07CCE0,
+  0x8C07CD6A,
+  0x8C07CD78,
+  0x8C07CDB4,
+  0x8C07CDC8,
+  0x8C07CE06,
+  0x8C07CE64,
+  0x8C07CE94,
+  0x8C07CEBA,
+  0x8C07CF0A,
+  0x8C07CF8E,
+  0x8C07CFD0,
+  0x8C07D04A,
+  0x8C07D254,
+  0x8C07D266,
+  0x8C07D28C,
+  0x8C07D31A,
+  0x8C07D38E,
+  0x8C082F4C,
+  0x8C082F80,
+  0x8C082FA0,
+  0x8C083E80,
+  0x8C0850FC,
+  0x8C085120,
+  0x8C08512E,
+  0x8C0971A0,
+  0x8C097638,
+  0x8C097720,
+  0x8C0989A0,
+  0x8C098AC0,
+  0x8C098BC0,
+  0x8C099058,
+  0x8C099314,
+  0x8C099484,
+  0x8C099496,
+  0x8C0994BE,
+  0x8C0994C8,
+  0x8C0995B4,
+  0x8C0995CA,
+  0x8C099628,
+  0x8C09B9A0,
+  0x8C0B2860,
+  0x8C0B28E0,
+  0x8C0B28E8,
+  0x8C0B2A26,
+  0x8C0B2A3A,
+  0x8C0B2A54,
+  0x8C0B3140,
+  0x8C0B3240,
+  0x8C0B3248,
+  0x8C0B32A6,
+  0x8C0BD4DA,
+  0x8C0BD50A,
+  0x8C0BD518,
+  0x8C0BEF60,
+  0x8C0BEF80,
+  0x8C0BEFC0,
+  0x8C0BF414,
+  0x8C0BF480,
+  0x8C0C0580,
+  0x8C0C1610,
+  0x8C0C1620,
+  0x8C0C4500,
+  0x8C0C4520,
+  0x8C0C4540,
+  0x8C0C4560,
+  0x8C0C4C16,
+  0x8C0C4C20,
+  0x8C0C4C40,
+  0x8C0C4C60,
+  0x8C0C4C80,
+  0x8C0C9A20,
+  0x8C0C9A80,
+  0x8C0CB360,
+  0x8C0CB368,
+  0x8C0CB400,
+  0x8C0CB420,
+  0x8C0CB430,
+  0x8C0CC1C0,
+  0x8C0CC270,
+  0x8C0CC276,
+  0x8C0CDC60,
+  0x8C0CDCA0,
+  0x8C0CDCE0,
+  0x8C0CDD00,
+  0x8C0CE280,
+  0x8C0CE2C0,
+  0x8C0CE37C,
+  0x8C0CE380,
+  0x8C0CE3A2,
+  0x8C0CE4C0,
+  0x8C0CE528,
+  0x8C0CE53A,
+  0x8C0CE554,
+  0x8C0CE55A,
+  0x8C0CECE0,
+  0x8C0CED20,
+  0x8C0CED80,
+  0x8C0CEF78,
+  0x8C0D4120,
+  0x8C0D42AE,
+  0x8C0D602A,
+  0x8C0DBC60,
+  0x8C0ED022,
+  0x8C0F3CE0,  # Bosskampf in Welt 07 (--suggest-config, 22.12.2026)
+  0x8C0F3E7A,
+  0x8C0A5E00,  # Welten 16 und 36 (--suggest-config, 22.12.2026)
+  0x8C0A5F40,
+  0x8C09C5E0,
+  0x8C09C9CA,
+  0x8C0CE3C0,
+  0x8C0CE640,
+  0x8C0CE73C,
+  0x8C0CE782,
+  0x8C0CE808,
+  0x8C0CE6A0,
+  0x8C0CE6C0,
+  0x8C0CE720,
+  # Spieltest ueber alle Abschnitte (23.12.2026): Bosse, Bonusrunden, Gegner
+  0x8C086E2C,
+  0x8C08738C,
+  0x8C0971C0,
+  0x8C0971E0,
+  0x8C0976C0,
+  0x8C097780,
+  0x8C097CEC,
+  0x8C097D20,
+  0x8C097EB4,
+  0x8C097F00,
+  0x8C0A5E20,
+  0x8C0BEF40,
+  0x8C0C9AC0,
+  0x8C0C9B60,
+  0x8C0C9BB0,
+  0x8C0C9BDC,
+  0x8C0CECAC,
+  0x8C0D2B40,
+  0x8C0F3E20,
+  0x8C09717C,
+  0x8C097D60,
+  0x8C097DA0,
+  0x8C097F40,
+  0x8C097FA0,
+  0x8C09BE60,
+  0x8C09BEF2,
+  0x8C0CE2A0,
+  0x8C0CF5A0,
+  0x8C0D7140,
+  0x8C0DBC80,
+  0x8C09BEA0,
+  0x8C09BEC0,
+  0x8C09BEE0,
+  0x8C0CF600,
+  0x8C0CF620,
+]

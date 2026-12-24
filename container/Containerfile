@@ -1,0 +1,22 @@
+# Baut die x86-64-Linux-Version (Steam Deck) auf einem ARM-Mac: arm64-Debian mit Kreuzcompiler.
+# trixie hat glibc 2.41 wie SteamOS 3.7/3.8.
+FROM debian:trixie
+RUN dpkg --add-architecture amd64 && apt-get update && apt-get install -y --no-install-recommends \
+    crossbuild-essential-amd64 build-essential cmake ninja-build python3 git ca-certificates glslc pkgconf \
+    curl libwayland-bin \
+    libvulkan-dev:amd64 libfreetype-dev:amd64 libx11-dev:amd64 libxext-dev:amd64 libxcursor-dev:amd64 \
+    libxi-dev:amd64 libxfixes-dev:amd64 libxrandr-dev:amd64 libxss-dev:amd64 libxtst-dev:amd64 \
+    libwayland-dev:amd64 libxkbcommon-dev:amd64 libegl-dev:amd64 libdecor-0-dev:amd64 libdrm-dev:amd64 \
+    libgbm-dev:amd64 libpipewire-0.3-dev:amd64 libpulse-dev:amd64 libasound2-dev:amd64 libudev-dev:amd64 \
+    libdbus-1-dev:amd64 \
+    && rm -rf /var/lib/apt/lists/*
+
+# SDL3 selbst gebaut: Debians Paket haengt fest an libsndio usw., die es auf SteamOS nicht gibt. So
+# gebaut laedt SDL Bild-, Ton- und Eingabebibliotheken erst zur Laufzeit und nur, wenn vorhanden.
+COPY amd64.cmake /opt/amd64.cmake
+RUN mkdir /tmp/sdl && curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz \
+    | tar xz -C /tmp/sdl --strip-components=1 \
+    && cmake -S /tmp/sdl -B /tmp/sdl/b -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=/opt/amd64.cmake \
+       -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu -DSDL_DEPS_SHARED=ON -DSDL_SNDIO=OFF \
+       -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF \
+    && cmake --build /tmp/sdl/b -j6 && cmake --install /tmp/sdl/b && rm -rf /tmp/sdl

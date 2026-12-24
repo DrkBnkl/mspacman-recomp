@@ -1,0 +1,1530 @@
+From 8a4fe02f31bfb4bf860c4d94da8c112b677cbd10 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:11:45 +0100
+Subject: [PATCH 11/21] feat(render): toy look, the 3D world as a small model
+
+The world is drawn without its 2D layer, lit again from its depth with
+contact shadows and plastic highlights, and blurred away from the focus.
+The 2D layer is drawn sharp on top. Setting `look`: original, miniature, toy.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |   2 +-
+ docs/engine-changes.md                        |   1 +
+ engine/render/CMakeLists.txt                  |   8 +-
+ engine/render/include/dream/render/look.h     |  48 +++
+ engine/render/include/dream/render/vk/look.h  |  75 ++++
+ .../include/dream/render/vk/offscreen.h       |  16 +-
+ .../render/include/dream/render/vk/renderer.h |   9 +-
+ .../include/dream/render/vk/texture_cache.h   |   3 +-
+ engine/render/shaders/look.glsl               |  31 ++
+ engine/render/shaders/look.vert               |   7 +
+ engine/render/shaders/look_blur.frag          |  18 +
+ engine/render/shaders/look_final.frag         |  21 ++
+ engine/render/shaders/look_glow.frag          |  14 +
+ engine/render/shaders/look_light.frag         |  49 +++
+ engine/render/shaders/look_normal.frag        |  27 ++
+ engine/render/shaders/look_soft.frag          |  21 ++
+ engine/render/src/look.cpp                    | 110 ++++++
+ engine/render/src/vk/look.cpp                 | 349 ++++++++++++++++++
+ engine/render/src/vk/offscreen.cpp            | 111 +++++-
+ engine/render/src/vk/renderer.cpp             |  14 +-
+ engine/render/src/vk/texture_cache.cpp        |  15 +-
+ engine/render/tests/test_look.cpp             |  68 ++++
+ include/dreamcomp/port.h                      |  11 +
+ src/core.cpp                                  |  12 +
+ src/frontend/menu_ui.cpp                      |  12 +
+ 25 files changed, 1031 insertions(+), 21 deletions(-)
+ create mode 100644 engine/render/include/dream/render/look.h
+ create mode 100644 engine/render/include/dream/render/vk/look.h
+ create mode 100644 engine/render/shaders/look.glsl
+ create mode 100644 engine/render/shaders/look.vert
+ create mode 100644 engine/render/shaders/look_blur.frag
+ create mode 100644 engine/render/shaders/look_final.frag
+ create mode 100644 engine/render/shaders/look_glow.frag
+ create mode 100644 engine/render/shaders/look_light.frag
+ create mode 100644 engine/render/shaders/look_normal.frag
+ create mode 100644 engine/render/shaders/look_soft.frag
+ create mode 100644 engine/render/src/look.cpp
+ create mode 100644 engine/render/src/vk/look.cpp
+ create mode 100644 engine/render/tests/test_look.cpp
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 426d27a..e0bdc7e 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -41,7 +41,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ |---|---|---|
+ | General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+-| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
++| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+ **Aspect ratio.** `aspect = original`: the console's 4:3 picture, black bars when the window is
+ wider or taller, never stretched. `aspect = expanded`: the game's view is widened to the window's
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 0865bf1..5881d7e 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -108,6 +108,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/runtime/src/gdrom/track_file.cpp`, `engine/runtime/src/gdrom/cdda.cpp`, `engine/runtime/include/dream/runtime/gdrom/cdda.h`, `engine/runtime/src/aica/mixer.cpp`, `engine/runtime/include/dream/runtime/aica/mixer.h`, `engine/runtime/boot/boot_main.cpp`, `engine/runtime/include/dream/runtime/host_ext.h`, tests | `--music-dir`: FLAC files in place of whole CD tracks (tag LOOPSTART), switchable while playing; `--effects-stream`/`--soft-effects`: a low pass and compressor on the one looped stream a title mixes its effects into; `--music-volume`, `--effects-volume`. All off by default | Ms. Pac-Man Maze Madness: new music, less piercing effects. Unit tests; first level recorded with and without | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/translucent_order.h`, `engine/render/src/translucent_order.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/tests/test_translucent_order.cpp` | Autosorted translucent triangles that overlap on screen are compared where they overlap and drawn in that order (topological; the mean-1/w order decides the rest, rings, and frames with more than 20,000 pairs). `DREAM_NO_PAIR_SORT=1` turns it off | Ms. Pac-Man Maze Madness: trampolines and dot shadows on translucent planks were cut off along the plank triangles' diagonals. 400 triangles: 0.4 ms on an M1 | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}` | `PresentOptions::scanlines` (0..1): dark gaps every whole number of output rows, about 240 lines; not on the overlay layer, not in screenshots | dreamcomp setting `scanlines` = off/light/medium/strong, Graphics menu, live | not offered yet |
++| 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/src/vk/look.cpp`, `engine/render/shaders/look*`, `engine/render/src/vk/{offscreen,renderer,texture_cache}.cpp`, `engine/render/tests/test_look.cpp` | The toy look: the world is drawn without its 2D layer, then lit again from its depth (contact shadows, plastic highlights, rounded edges), blurred away from the focus distance and graded; the 2D layer is drawn sharp on top. Textures of the world's opaque polygons lose their grain when decoded | dreamcomp setting `look` = original/miniature/toy, for ports with `PortInfo::look`; frames without a 3D world are untouched | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/render/CMakeLists.txt b/engine/render/CMakeLists.txt
+index cd639b8..276304b 100644
+--- a/engine/render/CMakeLists.txt
++++ b/engine/render/CMakeLists.txt
+@@ -8,6 +8,7 @@
+ add_library(dream_render STATIC
+   src/display_list.cpp
+   src/translucent_order.cpp
++  src/look.cpp
+   src/texture.cpp
+   src/texture_pack.cpp
+   src/png.cpp
+@@ -26,7 +27,7 @@ add_library(dream::render ALIAS dream_render)
+ 
+ # The device-independent half is tested on every runner, with or without a GPU.
+ if(DREAM_BUILD_TESTS)
+-  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_translucent_order.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
++  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_translucent_order.cpp tests/test_look.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
+   target_link_libraries(dream_render_tests PRIVATE dream::render)
+   target_include_directories(dream_render_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+   dream_target_defaults(dream_render_tests)
+@@ -56,7 +57,8 @@ set(_spv_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+ file(MAKE_DIRECTORY ${_spv_dir})
+ set(_spv_headers)
+ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.vert present.frag
+-                modvol.vert modvol.frag)
++                modvol.vert modvol.frag look.vert look_normal.frag look_blur.frag
++                look_light.frag look_soft.frag look_glow.frag look_final.frag)
+   string(REPLACE "." "_" _sym ${_shader})
+   set(_out ${_spv_dir}/${_sym}.h)
+   # glslc -mfmt=c emits a bare initialiser list; wrap it in a declaration so the header can just
+@@ -68,6 +70,7 @@ foreach(_shader triangle.vert triangle.frag geometry.vert geometry.frag present.
+     COMMAND ${CMAKE_COMMAND} -DIN=${_out}.inc -DOUT=${_out} -DSYM=${_sym}
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
+     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_shader}
++            ${CMAKE_CURRENT_SOURCE_DIR}/shaders/look.glsl
+             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrap_spirv.cmake
+     COMMENT "glslc ${_shader}"
+     VERBATIM)
+@@ -82,6 +85,7 @@ add_library(dream_render_vk STATIC
+   src/vk/renderer.cpp
+   src/vk/texture_cache.cpp
+   src/vk/offscreen.cpp
++  src/vk/look.cpp
+   src/vk/present.cpp
+   src/vk/dxgi_present.cpp
+ )
+diff --git a/engine/render/include/dream/render/look.h b/engine/render/include/dream/render/look.h
+new file mode 100644
+index 0000000..f52979c
+--- /dev/null
++++ b/engine/render/include/dream/render/look.h
+@@ -0,0 +1,48 @@
++// The toy look (dreamcomp): what the renderer needs to know to draw the 3D world as a small
++// tabletop model -- soft contact shadows, plastic highlights, a shallow depth of field -- while the
++// 2D layer stays sharp on top. The device-independent half: options, the focus distance and the
++// smoothing of textures. The passes are in vk/look.h.
++#pragma once
++
++#include <cstdint>
++#include <vector>
++
++#include "dream/render/display_list.h"
++
++namespace dream::render {
++
++// Process-wide, like PresentOptions, so a launcher extension can change it between frames.
++struct LookOptions {
++    enum class Mode : std::uint8_t {
++        Off,
++        Miniature,  // contact shadows, depth of field, bloom, richer colours
++        Toy,        // and smooth surfaces that shine like plastic
++    };
++    Mode mode = Mode::Off;
++    // 1/w at or above this is the 2D layer: drawn after the look, untouched.
++    float hud_z = 0.2f;
++    // "Up" of the game's world as its camera sees it (x right, y down, z away), for the light.
++    float up[3] = {0.0f, -0.573f, -0.819f};
++    // Focal length over the height of the picture.
++    float focal = 1.45f;
++};
++
++inline LookOptions& look_options() {
++    static LookOptions o;
++    return o;
++}
++
++// True when every vertex of the polygon is on the 2D layer.
++bool on_hud_layer(const Frame& frame, const Polygon& p, float hud_z) noexcept;
++
++// The distance (w) of what fills the middle of the screen, or 0 when the frame has no 3D world
++// there: a menu, a film, a loading picture. Those are shown without the look.
++float focus_distance(const Frame& frame, float hud_z);
++
++// Takes the grain out of a texture and keeps its drawing: fine contrast below a threshold is
++// flattened, joints, outlines and painted figures stay. Alpha is untouched. `wrap`: the texture
++// repeats, so its edges must still meet.
++void smooth_texture(std::vector<std::uint32_t>& rgba, std::uint32_t width, std::uint32_t height,
++                    bool wrap);
++
++}  // namespace dream::render
+diff --git a/engine/render/include/dream/render/vk/look.h b/engine/render/include/dream/render/vk/look.h
+new file mode 100644
+index 0000000..8634211
+--- /dev/null
++++ b/engine/render/include/dream/render/vk/look.h
+@@ -0,0 +1,75 @@
++// The toy look's passes on the GPU (dreamcomp; see dream/render/look.h).
++//
++// The scene is drawn as usual, without its 2D layer. From its colour and depth this makes, in
++// order: surface directions with contact shadows (half size, then blurred both ways), the lit
++// picture (full size), the picture out of focus (half size), a glow (quarter size, both ways) and
++// the finished picture, over which the caller then draws the 2D layer.
++#pragma once
++
++#include <cstdint>
++#include <string>
++
++#include "dream/render/look.h"
++#include "dream/render/vk/context.h"
++#include "dream/render/vk/resources.h"
++
++#include <vulkan/vulkan.h>
++
++namespace dream::render::vk {
++
++class LookPasses {
++public:
++    LookPasses() = default;
++    ~LookPasses();
++    LookPasses(const LookPasses&) = delete;
++    LookPasses& operator=(const LookPasses&) = delete;
++
++    // `colour` and `depth` (depth aspect only) are the scene, at `extent`. `final_pass` is the
++    // render pass finish() is recorded in.
++    bool create(Context& ctx, VkExtent2D extent, VkImageView colour, VkImageView depth,
++                VkRenderPass final_pass);
++    void destroy();
++    bool ready() const noexcept { return ready_; }
++
++    // Every pass up to the finished picture. Outside a render pass; the scene's images must be
++    // readable by fragment shaders.
++    void record(VkCommandBuffer cmd, const LookOptions& options, float focus);
++    // The finished picture, inside `final_pass`.
++    void finish(VkCommandBuffer cmd);
++
++    const std::string& error() const noexcept { return error_; }
++
++private:
++    struct Push {
++        float view[4];
++        float up[4];
++        float step[4];
++    };
++    enum Target : unsigned { NormalA, NormalB, Light, Soft, GlowA, GlowB, kTargets };
++    enum Pass : unsigned { Normal, Blur, Lit, OutOfFocus, Glow, Final, kPasses };
++    static constexpr unsigned kSteps = 8;
++
++    bool fail(const char* what);
++    bool make_pipeline(Pass pass, VkRenderPass target, VkShaderModule vs, VkShaderModule fs);
++    // Step `index` of the frame: draws `pass` into `target`.
++    void step(VkCommandBuffer cmd, unsigned index, Pass pass, Target target, float sx, float sy,
++              float w);
++
++    Context* ctx_ = nullptr;
++    bool ready_ = false;
++    VkExtent2D extent_{};
++    AttachmentImage images_[kTargets];
++    VkExtent2D sizes_[kTargets]{};
++    VkFramebuffer framebuffers_[kTargets]{};
++    VkRenderPass pass_ = VK_NULL_HANDLE;
++    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
++    VkDescriptorPool pool_ = VK_NULL_HANDLE;
++    VkDescriptorSet sets_[kSteps]{};
++    VkPipelineLayout layout_ = VK_NULL_HANDLE;
++    VkPipeline pipelines_[kPasses]{};
++    VkSampler linear_ = VK_NULL_HANDLE, nearest_ = VK_NULL_HANDLE;
++    Push push_{};
++    std::string error_;
++};
++
++}  // namespace dream::render::vk
+diff --git a/engine/render/include/dream/render/vk/offscreen.h b/engine/render/include/dream/render/vk/offscreen.h
+index da866ea..cc0ecdb 100644
+--- a/engine/render/include/dream/render/vk/offscreen.h
++++ b/engine/render/include/dream/render/vk/offscreen.h
+@@ -18,6 +18,7 @@
+ #include <string>
+ 
+ #include "dream/render/vk/context.h"
++#include "dream/render/vk/look.h"
+ #include "dream/render/vk/renderer.h"
+ #include "dream/render/vk/resources.h"
+ 
+@@ -55,7 +56,7 @@ public:
+     const std::uint32_t* pixels() noexcept;
+     // false: render() leaves the colour image ready to sample (sampled_view()) and skips the copy.
+     bool readback = true;
+-    VkImageView sampled_view() const noexcept { return colour_.view(); }
++    VkImageView sampled_view() const noexcept { return looked_ ? finished_.view() : colour_.view(); }
+     bool has_frame() const noexcept { return frames > 0; }
+ 
+     const std::string& error() const noexcept { return error_; }
+@@ -65,6 +66,19 @@ private:
+     Context* ctx_ = nullptr;
+     VkExtent2D extent_{};
+     AttachmentImage colour_, depth_;
++    // The toy look (dreamcomp, look.h), made the first time it is switched on. The scene then
++    // draws through scene_pass_, which keeps the depth and leaves both images to the shaders; the
++    // finished picture and the 2D layer go to finished_, which is what everyone downstream gets.
++    bool make_look();
++    AttachmentImage finished_;
++    VkImageView depth_view_ = VK_NULL_HANDLE;
++    VkRenderPass scene_pass_ = VK_NULL_HANDLE;
++    VkFramebuffer finished_framebuffer_ = VK_NULL_HANDLE;
++    LookPasses look_;
++    bool look_failed_ = false;
++    bool looked_ = false;  // the last render went through the look
++    float focus_ = 0.0f;
++    VkImage output() const noexcept { return looked_ ? finished_.image() : colour_.image(); }
+     VkRenderPass render_pass_ = VK_NULL_HANDLE;
+     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
+     VkCommandPool pool_ = VK_NULL_HANDLE;
+diff --git a/engine/render/include/dream/render/vk/renderer.h b/engine/render/include/dream/render/vk/renderer.h
+index c24af28..f708f1e 100644
+--- a/engine/render/include/dream/render/vk/renderer.h
++++ b/engine/render/include/dream/render/vk/renderer.h
+@@ -70,6 +70,13 @@ public:
+     // the same buffer as `cmd` provided draw() is called before the render pass begins.
+     void draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
+               VkExtent2D target);
++    // Which part of the frame draw() records (dreamcomp, the toy look): the 3D world, the 2D
++    // layer over it (every vertex at hud_z or nearer), or both.
++    enum class Part : std::uint8_t { All, World, Hud };
++    Part part = Part::All;
++    float hud_z = 0.0f;
++    // Smooth the grain out of the textures of the world's opaque polygons (dreamcomp, look.h).
++    bool smooth_world = false;
+     // Decodes and uploads every texture the frame needs. Call outside the render pass.
+     void prepare(VkCommandBuffer upload, const Frame& frame);
+     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
+@@ -132,7 +139,7 @@ private:
+     TextureCache textures_;
+     std::unordered_map<std::uint64_t, VkDescriptorSet> frame_sets_;
+     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
+-    static constexpr unsigned kVertexRing = 4;
++    static constexpr unsigned kVertexRing = 8;  // two draws a frame with the toy look
+     HostBuffer vertex_ring_[kVertexRing];
+     unsigned ring_next_ = 0;
+     std::vector<float> staging_;  // vertex data in the shader's layout
+diff --git a/engine/render/include/dream/render/vk/texture_cache.h b/engine/render/include/dream/render/vk/texture_cache.h
+index 2bf9607..043a764 100644
+--- a/engine/render/include/dream/render/vk/texture_cache.h
++++ b/engine/render/include/dream/render/vk/texture_cache.h
+@@ -60,8 +60,9 @@ public:
+     // resolution repeat addressing wraps the outermost half-texel to the opposite edge and outlines
+     // every quad. It is part of the key: the same texture can be tiled by one polygon and not by
+     // another, and the two need different samplers.
++    // `smooth` (dreamcomp): with the grain taken out (look.h). An entry of its own, too.
+     VkDescriptorSet get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp, bool tiled,
+-                        std::uint32_t stride_width = 0);
++                        std::uint32_t stride_width = 0, bool smooth = false);
+ 
+     // A 1x1 opaque white texture, bound when a polygon's own texture could not be decoded. The
+     // shader is told not to sample, but Vulkan still wants a valid set bound, and a white texel
+diff --git a/engine/render/shaders/look.glsl b/engine/render/shaders/look.glsl
+new file mode 100644
+index 0000000..868f51b
+--- /dev/null
++++ b/engine/render/shaders/look.glsl
+@@ -0,0 +1,31 @@
++// Shared by the look's fragment shaders (vk/look.h).
++layout(push_constant) uniform Push {
++    vec4 view;   // xy: half the view's width and height at distance 1; zw: a texel of the full size
++    vec4 up;     // xyz: the world's up; w: the focus distance
++    vec4 step_;  // xy: blur direction in texture coordinates; z: 1 = plastic; w: strength
++} push;
++layout(set = 0, binding = 0) uniform sampler2D tex0;
++layout(set = 0, binding = 1) uniform sampler2D tex1;
++layout(set = 0, binding = 2) uniform sampler2D tex2;
++layout(set = 0, binding = 3) uniform sampler2D tex3;
++layout(location = 0) in vec2 v_uv;
++layout(location = 0) out vec4 o;
++
++// The renderer stores log2(1 + 100000 / w) / 34 (geometry.frag); nothing drawn is 0.
++float distance_of(float depth) {
++    return 100000.0 / max(exp2(depth * 34.0) - 1.0, 10.0);
++}
++vec3 position(vec2 uv, float z) {
++    return vec3((uv * 2.0 - 1.0) * push.view.xy, 1.0) * z;
++}
++// From the nearer neighbour on each axis, so an edge does not bend the surface beside it.
++vec3 normal_at(sampler2D depth, vec2 uv, vec3 p) {
++    const vec2 t = push.view.zw;
++    const vec3 l = position(uv - vec2(t.x, 0), distance_of(textureLod(depth, uv - vec2(t.x, 0), 0).r));
++    const vec3 r = position(uv + vec2(t.x, 0), distance_of(textureLod(depth, uv + vec2(t.x, 0), 0).r));
++    const vec3 a = position(uv - vec2(0, t.y), distance_of(textureLod(depth, uv - vec2(0, t.y), 0).r));
++    const vec3 b = position(uv + vec2(0, t.y), distance_of(textureLod(depth, uv + vec2(0, t.y), 0).r));
++    const vec3 dx = abs(r.z - p.z) < abs(p.z - l.z) ? r - p : p - l;
++    const vec3 dy = abs(b.z - p.z) < abs(p.z - a.z) ? b - p : p - a;
++    return normalize(cross(dy, dx));
++}
+diff --git a/engine/render/shaders/look.vert b/engine/render/shaders/look.vert
+new file mode 100644
+index 0000000..32ab7cb
+--- /dev/null
++++ b/engine/render/shaders/look.vert
+@@ -0,0 +1,7 @@
++#version 450
++// The look's passes (vk/look.h): one triangle over the whole target.
++layout(location = 0) out vec2 v_uv;
++void main() {
++    v_uv = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
++    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);
++}
+diff --git a/engine/render/shaders/look_blur.frag b/engine/render/shaders/look_blur.frag
+new file mode 100644
+index 0000000..d3cc3ed
+--- /dev/null
++++ b/engine/render/shaders/look_blur.frag
+@@ -0,0 +1,18 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// One direction of the blur that rounds edges and evens out the contact shadows. It stops where
++// the distance jumps.
++void main() {
++    const float z = log(distance_of(textureLod(tex1, v_uv, 0).r));
++    vec4 sum = vec4(0.0);
++    float weight = 0.0;
++    for (int i = -4; i <= 4; ++i) {
++        const vec2 at = v_uv + push.step_.xy * float(i);
++        const float d = (log(distance_of(textureLod(tex1, at, 0).r)) - z) / 0.012;
++        const float w = exp(-0.16 * float(i * i) - d * d);
++        sum += textureLod(tex0, at, 0) * w;
++        weight += w;
++    }
++    o = sum / weight;
++}
+diff --git a/engine/render/shaders/look_final.frag b/engine/render/shaders/look_final.frag
+new file mode 100644
+index 0000000..bc92172
+--- /dev/null
++++ b/engine/render/shaders/look_final.frag
+@@ -0,0 +1,21 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// Sharp and soft picture together, the glow, colours, and darker corners.
++void main() {
++    const vec4 sharp = textureLod(tex0, v_uv, 0);
++    const vec4 soft = textureLod(tex1, v_uv, 0);
++    vec3 c = mix(sharp.rgb, soft.rgb, smoothstep(0.03, 0.22, max(sharp.a, soft.a * 0.9)));
++    c += textureLod(tex2, v_uv, 0).rgb * 0.55;
++    c *= 1.18;
++    c = c * (1.0 + c * 0.35) / (1.0 + c * 0.60);
++    const float grey = dot(c, vec3(0.25, 0.65, 0.10));
++    c = clamp(mix(vec3(grey), c, push.step_.z > 0.5 ? 1.30 : 1.15), 0.0, 1.0);
++    c = pow(c, vec3(1.0 / 2.2));
++    c += 0.035 * pow(1.0 - c, vec3(3.0)) * vec3(0.9, 0.9, 1.2);
++    const vec2 q = v_uv * 2.0 - 1.0;
++    c *= 1.0 - 0.30 * clamp(dot(q * q, vec2(0.55, 0.45)) - 0.35, 0.0, 1.0);
++    // Half a step of noise, so soft gradients show no bands.
++    c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
++    o = vec4(c, 1.0);
++}
+diff --git a/engine/render/shaders/look_glow.frag b/engine/render/shaders/look_glow.frag
+new file mode 100644
+index 0000000..9debc39
+--- /dev/null
++++ b/engine/render/shaders/look_glow.frag
+@@ -0,0 +1,14 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// Quarter size: one direction of the glow around bright places. step_.w: what counts as bright.
++void main() {
++    vec3 sum = vec3(0.0);
++    float weight = 0.0;
++    for (int i = -6; i <= 6; ++i) {
++        const float w = exp(-0.09 * float(i * i));
++        sum += max(textureLod(tex0, v_uv + push.step_.xy * float(i), 0).rgb - push.step_.w, 0.0) * w;
++        weight += w;
++    }
++    o = vec4(sum / weight, 1.0);
++}
+diff --git a/engine/render/shaders/look_light.frag b/engine/render/shaders/look_light.frag
+new file mode 100644
+index 0000000..3184350
+--- /dev/null
++++ b/engine/render/shaders/look_light.frag
+@@ -0,0 +1,49 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// Full size, in linear light: contact shadows and, for the toy, light on plastic. Alpha is how far
++// out of focus the pixel is (0 to 1).
++void main() {
++    vec3 c = pow(textureLod(tex0, v_uv, 0).rgb, vec3(2.2));
++    const float z = distance_of(textureLod(tex1, v_uv, 0).r);
++    // Half-size values from the four nearest pixels on the same surface.
++    const vec2 size = vec2(textureSize(tex2, 0));
++    const vec2 g = v_uv * size - 0.5, f = fract(g);
++    vec4 soft = vec4(0.0);
++    float weight = 0.0;
++    for (int i = 0; i < 4; ++i) {
++        const vec2 k = vec2(i & 1, i >> 1);
++        const vec2 at = (floor(g) + k + 0.5) / size;
++        const float d = (log(distance_of(textureLod(tex1, at, 0).r)) - log(z)) / 0.012;
++        const float w = (abs(1.0 - k.x - f.x) + 0.02) * (abs(1.0 - k.y - f.y) + 0.02) * exp(-d * d) + 1e-5;
++        soft += textureLod(tex2, at, 0) * w;
++        weight += w;
++    }
++    soft /= weight;
++    const float taken = soft.a;
++    c *= 1.0 - clamp(taken * 2.4, 0.0, 0.62) * vec3(0.85, 1.0, 0.95);
++    // Sharp around the figure, soft in front of it, behind it and towards the picture's edges.
++    const float away = clamp(abs(log(z / push.up.w)) * 1.7 - 0.22, 0.0, 1.0) * 0.6 +
++                       clamp(abs(v_uv.y * 2.0 - 1.0) - 0.45, 0.0, 1.0) * 0.8;
++    if (push.step_.z > 0.5) {
++        const vec3 p = position(v_uv, z), up = push.up.xyz;
++        const vec3 n = normal_at(tex1, v_uv, p), nb = normalize(soft.xyz);
++        const vec3 v = -normalize(p);
++        const vec3 l = normalize(up * 0.8 + vec3(-0.45, 0.0, -0.35));
++        c *= (0.62 + 0.62 * clamp(dot(nb, l), 0.0, 1.0)) * 1.05;
++        const float facing = clamp(dot(nb, v), 0.0, 1.0);
++        const float spot = clamp(dot(nb, normalize(l + v)), 0.0, 1.0);
++        const float window = 1.0 / (1.0 + exp(-14.0 * (dot(2.0 * dot(nb, v) * nb - v, up) - 0.80)));
++        // Out of focus, a shine is only a pale patch: distant ground is a few large facets.
++        const float open_ = (1.0 - clamp(taken * 3.0, 0.0, 1.0)) * (1.0 - 0.9 * smoothstep(0.1, 0.5, away));
++        // The sharp spot needs a rounded place to sit on; a big flat face would light up whole.
++        const float bend = length(nb - n);
++        const float shine = 0.60 * pow(spot, 80.0) * smoothstep(0.02, 0.15, bend) + 0.05 * pow(spot, 10.0) + 0.035 * window +
++                            0.12 * pow(1.0 - facing, 3.0);
++        c += shine * open_ * 0.5 * vec3(1.0, 0.97, 0.9);
++        // Rounded edges catch the light.
++        const float edge = min(bend, 0.7) * clamp(dot(nb, up) - 0.35, 0.0, 1.0);
++        c += edge * 0.28 * open_ * sqrt(c);
++    }
++    o = vec4(c, clamp(away, 0.0, 1.0));
++}
+diff --git a/engine/render/shaders/look_normal.frag b/engine/render/shaders/look_normal.frag
+new file mode 100644
+index 0000000..12a9226
+--- /dev/null
++++ b/engine/render/shaders/look_normal.frag
+@@ -0,0 +1,27 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// Half size: the surface's direction, and how much of the space around it is taken (rgb, a).
++void main() {
++    // The centre of a full-size texel, not the corner between four.
++    const vec2 uv = (floor(v_uv / push.view.zw) + 0.5) * push.view.zw;
++    const float z = distance_of(textureLod(tex0, uv, 0).r);
++    const vec3 p = position(uv, z);
++    const vec3 n = normal_at(tex0, uv, p);
++    // Contact shadows: twelve looks around, turned from pixel to pixel in a fixed 4 x 4 pattern
++    // that the blur after this evens out.
++    const ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
++    const float turn = float((cell.x * 5 + cell.y * 11 + cell.x * cell.y * 3) & 15) / 16.0;
++    const float reach = 0.13 * push.view.y * z;
++    const float aspect = push.view.y / push.view.x;
++    float taken = 0.0;
++    for (int i = 0; i < 12; ++i) {
++        const float a = (float(i) + turn) * 2.39996;
++        const float r = 0.065 * sqrt((float(i) + 0.3 + 0.7 * turn) / 12.0);
++        const vec2 at = uv + vec2(cos(a) * aspect, sin(a)) * r;
++        const vec3 v = position(at, distance_of(textureLod(tex0, at, 0).r)) - p;
++        const float len = length(v) + 1e-4;
++        taken += clamp(dot(v, n) / len - 0.12, 0.0, 1.0) * clamp(1.4 - len / (reach * 1.3), 0.0, 1.0);
++    }
++    o = vec4(n, taken / 12.0);
++}
+diff --git a/engine/render/shaders/look_soft.frag b/engine/render/shaders/look_soft.frag
+new file mode 100644
+index 0000000..0330fce
+--- /dev/null
++++ b/engine/render/shaders/look_soft.frag
+@@ -0,0 +1,21 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#include "look.glsl"
++// Half size: the picture out of focus. Sharp pixels give little to soft ones beside them, so the
++// figure in focus does not smear into its surroundings.
++void main() {
++    const vec4 c = textureLod(tex0, v_uv, 0);
++    const float aspect = push.view.y / push.view.x;
++    vec4 sum = vec4(c.rgb, c.a) * 0.6;
++    float weight = 0.6;
++    const float radius = 0.0165 * c.a;
++    for (int i = 0; i < 20; ++i) {
++        const float a = float(i) * 2.39996;
++        const float r = radius * sqrt((float(i) + 0.5) / 20.0);
++        const vec4 s = textureLod(tex0, v_uv + vec2(cos(a) * aspect, sin(a)) * r, 0);
++        const float w = 0.08 + clamp(s.a / max(c.a, 0.02), 0.0, 1.0);
++        sum += s * w;
++        weight += w;
++    }
++    o = sum / weight;
++}
+diff --git a/engine/render/src/look.cpp b/engine/render/src/look.cpp
+new file mode 100644
+index 0000000..88d85ee
+--- /dev/null
++++ b/engine/render/src/look.cpp
+@@ -0,0 +1,110 @@
++// See look.h.
++#include "dream/render/look.h"
++
++#include <algorithm>
++#include <cmath>
++
++namespace dream::render {
++
++bool on_hud_layer(const Frame& frame, const Polygon& p, float hud_z) noexcept {
++    for (std::uint32_t i = 0; i < p.count; ++i)
++        if (frame.vertices[p.first + i].z < hud_z)
++            return false;
++    return p.count > 0;
++}
++
++float focus_distance(const Frame& frame, float hud_z) {
++    std::vector<float> middle;
++    unsigned solid = 0;
++    for (const Polygon& p : frame.lists[static_cast<unsigned>(ListType::Opaque)]) {
++        bool flat = true;
++        const float z0 = p.count ? frame.vertices[p.first].z : 0.0f;
++        for (std::uint32_t i = 0; i < p.count; ++i) {
++            const Vertex& v = frame.vertices[p.first + i];
++            flat = flat && v.z == z0;
++            if (v.z > 0.0f && v.z < hud_z && v.x > 200 && v.x < 440 && v.y > 160 && v.y < 320)
++                middle.push_back(v.z);
++        }
++        solid += flat ? 0u : 1u;
++    }
++    // A handful of tilted pieces is a picture with an effect, not a world.
++    if (solid < 40 || middle.size() < 8)
++        return 0.0f;
++    const auto mid = middle.begin() + static_cast<std::ptrdiff_t>(middle.size() / 2);
++    std::nth_element(middle.begin(), mid, middle.end());
++    return 1.0f / *mid;
++}
++
++namespace {
++
++// One box blur along lines of `n` texels, `step` apart, `count` of them `next` apart.
++void box(std::vector<float>& a, std::vector<float>& line, int count, int next, int n, int step, int r,
++         bool wrap) {
++    const auto at = [&](int i) { return wrap ? ((i % n) + n) % n : std::clamp(i, 0, n - 1); };
++    const float scale = 1.0f / static_cast<float>(2 * r + 1);
++    for (int l = 0; l < count; ++l) {
++        float* p = a.data() + static_cast<std::ptrdiff_t>(l) * next;
++        float sum = 0.0f;
++        for (int i = -r; i <= r; ++i) sum += p[static_cast<std::ptrdiff_t>(at(i)) * step];
++        for (int i = 0; i < n; ++i) {
++            line[static_cast<std::size_t>(i)] = sum * scale;
++            sum += p[static_cast<std::ptrdiff_t>(at(i + r + 1)) * step] -
++                   p[static_cast<std::ptrdiff_t>(at(i - r)) * step];
++        }
++        for (int i = 0; i < n; ++i)
++            p[static_cast<std::ptrdiff_t>(i) * step] = line[static_cast<std::size_t>(i)];
++    }
++}
++
++// Two box blurs each way: close enough to a Gaussian here.
++void blur(std::vector<float>& a, int w, int h, int r, bool wrap) {
++    std::vector<float> line(static_cast<std::size_t>(std::max(w, h)));
++    const int rx = std::min(r, (w - 1) / 2), ry = std::min(r, (h - 1) / 2);
++    for (int pass = 0; pass < 2; ++pass) {
++        if (rx > 0)
++            box(a, line, h, w, w, 1, rx, wrap);
++        if (ry > 0)
++            box(a, line, w, 1, h, w, ry, wrap);
++    }
++}
++
++}  // namespace
++
++void smooth_texture(std::vector<std::uint32_t>& rgba, std::uint32_t width, std::uint32_t height,
++                    bool wrap) {
++    const std::size_t n = static_cast<std::size_t>(width) * height;
++    if (width < 8 || height < 8 || rgba.size() < n)
++        return;
++    const int w = static_cast<int>(width), h = static_cast<int>(height);
++    const int radius = std::max(1, static_cast<int>(std::min(width, height)) / 16);
++    // Logarithms, so a dark joint in a bright wall counts as much as a bright line in a dark one.
++    std::vector<float> c[3], soft[3], detail(n);
++    for (int k = 0; k < 3; ++k) {
++        c[k].resize(n);
++        for (std::size_t i = 0; i < n; ++i)
++            c[k][i] = std::log(static_cast<float>((rgba[i] >> (8 * k)) & 0xFFu) / 255.0f + 0.06f);
++        soft[k] = c[k];
++        blur(soft[k], w, h, radius, wrap);
++    }
++    // What is drawn on the texture rather than its grain: contrast that survives a small blur.
++    // The strongest channel counts, so a red figure on a yellow wall is kept too.
++    std::vector<float> keep(n, 0.0f);
++    for (int k = 0; k < 3; ++k) {
++        for (std::size_t i = 0; i < n; ++i) detail[i] = c[k][i] - soft[k][i];
++        blur(detail, w, h, 1, wrap);
++        for (std::size_t i = 0; i < n; ++i)
++            keep[i] = std::max(keep[i], std::clamp((std::fabs(detail[i]) - 0.10f) / 0.14f, 0.0f, 1.0f));
++    }
++    blur(keep, w, h, 1, wrap);
++    for (std::size_t i = 0; i < n; ++i) {
++        std::uint32_t out = rgba[i] & 0xFF000000u;
++        const float amount = std::min(1.0f, 0.08f + 1.4f * keep[i]);
++        for (int k = 0; k < 3; ++k) {
++            const float v = std::exp(soft[k][i] + (c[k][i] - soft[k][i]) * amount) - 0.06f;
++            out |= static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f) << (8 * k);
++        }
++        rgba[i] = out;
++    }
++}
++
++}  // namespace dream::render
+diff --git a/engine/render/src/vk/look.cpp b/engine/render/src/vk/look.cpp
+new file mode 100644
+index 0000000..89182b5
+--- /dev/null
++++ b/engine/render/src/vk/look.cpp
+@@ -0,0 +1,349 @@
++// See vk/look.h.
++#include "dream/render/vk/look.h"
++
++#include <algorithm>
++#include <cstddef>
++
++#include "look_blur_frag.h"
++#include "look_final_frag.h"
++#include "look_glow_frag.h"
++#include "look_light_frag.h"
++#include "look_normal_frag.h"
++#include "look_soft_frag.h"
++#include "look_vert.h"
++
++namespace dream::render::vk {
++
++namespace {
++constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
++constexpr unsigned kInputs = 4;
++}  // namespace
++
++LookPasses::~LookPasses() {
++    destroy();
++}
++
++bool LookPasses::fail(const char* what) {
++    error_ = std::string("the toy look: ") + what + " failed";
++    destroy();
++    return false;
++}
++
++bool LookPasses::create(Context& ctx, VkExtent2D extent, VkImageView colour, VkImageView depth,
++                        VkRenderPass final_pass) {
++    destroy();
++    ctx_ = &ctx;
++    extent_ = extent;
++    VkDevice dev = ctx.device();
++
++    VkAttachmentDescription attachment{};
++    attachment.format = kFormat;
++    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
++    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;  // every pass covers its whole target
++    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
++    VkSubpassDescription subpass{};
++    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
++    subpass.colorAttachmentCount = 1;
++    subpass.pColorAttachments = &ref;
++    // Each pass reads what the one before wrote, and writes over what the last frame read.
++    VkSubpassDependency deps[2]{};
++    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
++    deps[0].dstSubpass = 0;
++    deps[0].srcStageMask =
++        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++    deps[1].srcSubpass = 0;
++    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
++    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
++    VkRenderPassCreateInfo rpci{};
++    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
++    rpci.attachmentCount = 1;
++    rpci.pAttachments = &attachment;
++    rpci.subpassCount = 1;
++    rpci.pSubpasses = &subpass;
++    rpci.dependencyCount = 2;
++    rpci.pDependencies = deps;
++    if (vkCreateRenderPass(dev, &rpci, nullptr, &pass_) != VK_SUCCESS)
++        return fail("vkCreateRenderPass");
++
++    const auto part = [&](std::uint32_t n) {
++        return VkExtent2D{std::max(1u, extent.width / n), std::max(1u, extent.height / n)};
++    };
++    const VkExtent2D sizes[kTargets] = {part(2), part(2), extent, part(2), part(4), part(4)};
++    for (unsigned i = 0; i < kTargets; ++i) {
++        sizes_[i] = sizes[i];
++        if (!images_[i].create(ctx, kFormat, sizes[i],
++                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
++                               VK_IMAGE_ASPECT_COLOR_BIT))
++            return fail("creating an image");
++        const VkImageView view = images_[i].view();
++        VkFramebufferCreateInfo fbci{};
++        fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
++        fbci.renderPass = pass_;
++        fbci.attachmentCount = 1;
++        fbci.pAttachments = &view;
++        fbci.width = sizes[i].width;
++        fbci.height = sizes[i].height;
++        fbci.layers = 1;
++        if (vkCreateFramebuffer(dev, &fbci, nullptr, &framebuffers_[i]) != VK_SUCCESS)
++            return fail("vkCreateFramebuffer");
++    }
++
++    VkSamplerCreateInfo sci{};
++    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
++    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++    if (vkCreateSampler(dev, &sci, nullptr, &nearest_) != VK_SUCCESS)
++        return fail("vkCreateSampler");
++    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
++    if (vkCreateSampler(dev, &sci, nullptr, &linear_) != VK_SUCCESS)
++        return fail("vkCreateSampler");
++
++    VkDescriptorSetLayoutBinding bindings[kInputs]{};
++    for (unsigned i = 0; i < kInputs; ++i) {
++        bindings[i].binding = i;
++        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++        bindings[i].descriptorCount = 1;
++        bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
++    }
++    VkDescriptorSetLayoutCreateInfo dslci{};
++    dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++    dslci.bindingCount = kInputs;
++    dslci.pBindings = bindings;
++    if (vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &set_layout_) != VK_SUCCESS)
++        return fail("vkCreateDescriptorSetLayout");
++    const VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSteps * kInputs};
++    VkDescriptorPoolCreateInfo dpci{};
++    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++    dpci.maxSets = kSteps;
++    dpci.poolSizeCount = 1;
++    dpci.pPoolSizes = &pool_size;
++    if (vkCreateDescriptorPool(dev, &dpci, nullptr, &pool_) != VK_SUCCESS)
++        return fail("vkCreateDescriptorPool");
++    VkDescriptorSetLayout layouts[kSteps];
++    std::fill_n(layouts, kSteps, set_layout_);
++    VkDescriptorSetAllocateInfo dsai{};
++    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++    dsai.descriptorPool = pool_;
++    dsai.descriptorSetCount = kSteps;
++    dsai.pSetLayouts = layouts;
++    if (vkAllocateDescriptorSets(dev, &dsai, sets_) != VK_SUCCESS)
++        return fail("vkAllocateDescriptorSets");
++
++    // What each step reads (record() and finish() use the same numbers). Unused slots repeat the
++    // first: Vulkan wants something valid in each.
++    struct Input {
++        VkImageView view;
++        bool linear;
++    };
++    const Input d{depth, false}, c{colour, false};
++    const auto target = [&](Target t, bool linear) { return Input{images_[t].view(), linear}; };
++    const Input inputs[kSteps][kInputs] = {
++        {d, d, d, d},
++        {target(NormalA, false), d, d, d},
++        {target(NormalB, false), d, d, d},
++        {c, d, target(NormalA, false), d},
++        {target(Light, true), d, d, d},
++        {target(Light, true), d, d, d},
++        {target(GlowA, true), d, d, d},
++        {target(Light, false), target(Soft, true), target(GlowB, true), d},
++    };
++    for (unsigned s = 0; s < kSteps; ++s) {
++        VkDescriptorImageInfo images[kInputs]{};
++        VkWriteDescriptorSet writes[kInputs]{};
++        for (unsigned i = 0; i < kInputs; ++i) {
++            images[i] = {inputs[s][i].linear ? linear_ : nearest_, inputs[s][i].view,
++                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
++            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++            writes[i].dstSet = sets_[s];
++            writes[i].dstBinding = i;
++            writes[i].descriptorCount = 1;
++            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++            writes[i].pImageInfo = &images[i];
++        }
++        vkUpdateDescriptorSets(dev, kInputs, writes, 0, nullptr);
++    }
++
++    const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
++    VkPipelineLayoutCreateInfo plci{};
++    plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++    plci.setLayoutCount = 1;
++    plci.pSetLayouts = &set_layout_;
++    plci.pushConstantRangeCount = 1;
++    plci.pPushConstantRanges = &range;
++    if (vkCreatePipelineLayout(dev, &plci, nullptr, &layout_) != VK_SUCCESS)
++        return fail("vkCreatePipelineLayout");
++
++    const auto module = [&](const std::uint32_t* code, std::size_t bytes) {
++        VkShaderModuleCreateInfo ci{};
++        ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
++        ci.codeSize = bytes;
++        ci.pCode = code;
++        VkShaderModule m = VK_NULL_HANDLE;
++        vkCreateShaderModule(dev, &ci, nullptr, &m);
++        return m;
++    };
++    const VkShaderModule vs = module(look_vert, sizeof look_vert);
++    const VkShaderModule fs[kPasses] = {
++        module(look_normal_frag, sizeof look_normal_frag), module(look_blur_frag, sizeof look_blur_frag),
++        module(look_light_frag, sizeof look_light_frag),   module(look_soft_frag, sizeof look_soft_frag),
++        module(look_glow_frag, sizeof look_glow_frag),     module(look_final_frag, sizeof look_final_frag)};
++    bool ok = vs != VK_NULL_HANDLE;
++    for (unsigned i = 0; i < kPasses; ++i)
++        ok = ok && fs[i] &&
++             make_pipeline(static_cast<Pass>(i), i == Final ? final_pass : pass_, vs, fs[i]);
++    vkDestroyShaderModule(dev, vs, nullptr);
++    for (VkShaderModule m : fs) vkDestroyShaderModule(dev, m, nullptr);
++    if (!ok)
++        return fail("creating a pipeline");
++    ready_ = true;
++    return true;
++}
++
++bool LookPasses::make_pipeline(Pass pass, VkRenderPass target, VkShaderModule vs, VkShaderModule fs) {
++    VkPipelineShaderStageCreateInfo stages[2]{};
++    stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
++    stages[0].module = vs;
++    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
++    stages[1].module = fs;
++    stages[0].pName = stages[1].pName = "main";
++    VkPipelineVertexInputStateCreateInfo vi{};
++    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
++    VkPipelineInputAssemblyStateCreateInfo ia{};
++    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
++    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++    VkPipelineViewportStateCreateInfo vp{};
++    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
++    vp.viewportCount = 1;
++    vp.scissorCount = 1;
++    VkPipelineRasterizationStateCreateInfo rs{};
++    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
++    rs.polygonMode = VK_POLYGON_MODE_FILL;
++    rs.cullMode = VK_CULL_MODE_NONE;
++    rs.lineWidth = 1.0f;
++    VkPipelineMultisampleStateCreateInfo ms{};
++    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
++    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++    // The finished picture's pass has a depth buffer; this neither reads nor writes it.
++    VkPipelineDepthStencilStateCreateInfo ds{};
++    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
++    ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
++    VkPipelineColorBlendAttachmentState blend{};
++    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
++                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
++    VkPipelineColorBlendStateCreateInfo cb{};
++    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
++    cb.attachmentCount = 1;
++    cb.pAttachments = &blend;
++    const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
++    VkPipelineDynamicStateCreateInfo dy{};
++    dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
++    dy.dynamicStateCount = 2;
++    dy.pDynamicStates = dynamics;
++    VkGraphicsPipelineCreateInfo ci{};
++    ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
++    ci.stageCount = 2;
++    ci.pStages = stages;
++    ci.pVertexInputState = &vi;
++    ci.pInputAssemblyState = &ia;
++    ci.pViewportState = &vp;
++    ci.pRasterizationState = &rs;
++    ci.pMultisampleState = &ms;
++    ci.pDepthStencilState = &ds;
++    ci.pColorBlendState = &cb;
++    ci.pDynamicState = &dy;
++    ci.layout = layout_;
++    ci.renderPass = target;
++    return vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &ci, nullptr,
++                                     &pipelines_[pass]) == VK_SUCCESS;
++}
++
++void LookPasses::destroy() {
++    ready_ = false;
++    if (ctx_ && ctx_->device()) {
++        VkDevice dev = ctx_->device();
++        for (VkPipeline& p : pipelines_) {
++            vkDestroyPipeline(dev, p, nullptr);
++            p = VK_NULL_HANDLE;
++        }
++        for (VkFramebuffer& f : framebuffers_) {
++            vkDestroyFramebuffer(dev, f, nullptr);
++            f = VK_NULL_HANDLE;
++        }
++        vkDestroyPipelineLayout(dev, layout_, nullptr);
++        vkDestroyDescriptorPool(dev, pool_, nullptr);
++        vkDestroyDescriptorSetLayout(dev, set_layout_, nullptr);
++        vkDestroySampler(dev, linear_, nullptr);
++        vkDestroySampler(dev, nearest_, nullptr);
++        vkDestroyRenderPass(dev, pass_, nullptr);
++    }
++    layout_ = VK_NULL_HANDLE;
++    pool_ = VK_NULL_HANDLE;
++    set_layout_ = VK_NULL_HANDLE;
++    linear_ = nearest_ = VK_NULL_HANDLE;
++    pass_ = VK_NULL_HANDLE;
++    for (AttachmentImage& i : images_) i.destroy();
++    ctx_ = nullptr;
++}
++
++void LookPasses::step(VkCommandBuffer cmd, unsigned index, Pass pass, Target target, float sx, float sy,
++                      float w) {
++    push_.step[0] = sx;
++    push_.step[1] = sy;
++    push_.step[3] = w;
++    const VkExtent2D size = sizes_[target];
++    VkRenderPassBeginInfo rp{};
++    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
++    rp.renderPass = pass_;
++    rp.framebuffer = framebuffers_[target];
++    rp.renderArea.extent = size;
++    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
++    const VkViewport viewport{0, 0, static_cast<float>(size.width), static_cast<float>(size.height), 0, 1};
++    const VkRect2D scissor{{0, 0}, size};
++    vkCmdSetViewport(cmd, 0, 1, &viewport);
++    vkCmdSetScissor(cmd, 0, 1, &scissor);
++    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[pass]);
++    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[index], 0, nullptr);
++    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push_, &push_);
++    vkCmdDraw(cmd, 3, 1, 0, 0);
++    vkCmdEndRenderPass(cmd);
++}
++
++void LookPasses::record(VkCommandBuffer cmd, const LookOptions& options, float focus) {
++    const float w = static_cast<float>(extent_.width), h = static_cast<float>(extent_.height);
++    push_.view[0] = 0.5f * w / h / options.focal;
++    push_.view[1] = 0.5f / options.focal;
++    push_.view[2] = 1.0f / w;
++    push_.view[3] = 1.0f / h;
++    std::copy_n(options.up, 3, push_.up);
++    push_.up[3] = focus;
++    push_.step[2] = options.mode == LookOptions::Mode::Toy ? 1.0f : 0.0f;
++    // Blur widths follow the picture's height, so every resolution looks the same.
++    const float x = h / w, edge = 0.0033f, glow = 0.0083f;
++    step(cmd, 0, Normal, NormalA, 0, 0, 0);
++    step(cmd, 1, Blur, NormalB, edge * x, 0, 0);
++    step(cmd, 2, Blur, NormalA, 0, edge, 0);
++    step(cmd, 3, Lit, Light, 0, 0, 0);
++    step(cmd, 4, OutOfFocus, Soft, 0, 0, 0);
++    step(cmd, 5, Glow, GlowA, glow * x, 0, 0.62f);
++    step(cmd, 6, Glow, GlowB, 0, glow, 0);
++}
++
++void LookPasses::finish(VkCommandBuffer cmd) {
++    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines_[Final]);
++    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[7], 0, nullptr);
++    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push_, &push_);
++    vkCmdDraw(cmd, 3, 1, 0, 0);
++}
++
++}  // namespace dream::render::vk
+diff --git a/engine/render/src/vk/offscreen.cpp b/engine/render/src/vk/offscreen.cpp
+index 1d33bf2..7e1300d 100644
+--- a/engine/render/src/vk/offscreen.cpp
++++ b/engine/render/src/vk/offscreen.cpp
+@@ -1,6 +1,8 @@
+ // See offscreen.h.
+ #include "dream/render/vk/offscreen.h"
+ 
++#include <cstdio>
++
+ namespace dream::render::vk {
+ 
+ Offscreen::~Offscreen() {
+@@ -26,7 +28,8 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height)
+         return false;
+     }
+     const VkFormat depth_format = pick_depth_format(ctx.physical_device());
+-    if (!depth_.create(ctx, depth_format, extent_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
++    if (!depth_.create(ctx, depth_format, extent_,
++                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        format_has_stencil(depth_format)
+                            ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+                            : VK_IMAGE_ASPECT_DEPTH_BIT)) {
+@@ -64,10 +67,14 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height)
+     VkSubpassDependency after{};
+     after.srcSubpass = 0;
+     after.dstSubpass = VK_SUBPASS_EXTERNAL;
+-    after.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+-    after.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+-    after.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+-    after.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++    // The toy look's shaders read colour and depth (scene_pass_, which must have the same
++    // dependencies to stay compatible).
++    after.srcStageMask =
++        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
++    after.srcAccessMask =
++        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
++    after.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++    after.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+ 
+     // Before (dreamcomp): the attachments' clears are layout transitions from UNDEFINED, and they
+     // must come after the presenter's reads of the previous frame (fragment shader), a readback
+@@ -102,6 +109,13 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height)
+         error_ = "vkCreateRenderPass failed for the offscreen target";
+         return false;
+     }
++    attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    attachments[1].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    if (vkCreateRenderPass(ctx.device(), &rpci, nullptr, &scene_pass_) != VK_SUCCESS) {
++        error_ = "vkCreateRenderPass failed for the scene";
++        return false;
++    }
+ 
+     const VkImageView views[2] = {colour_.view(), depth_.view()};
+     VkFramebufferCreateInfo fbci{};
+@@ -148,11 +162,54 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height)
+     return true;
+ }
+ 
++bool Offscreen::make_look() {
++    if (look_.ready())
++        return true;
++    if (look_failed_)
++        return false;
++    look_failed_ = true;  // one try per target; the game goes on without the look
++    if (!finished_.create(*ctx_, VK_FORMAT_R8G8B8A8_UNORM, extent_,
++                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                              VK_IMAGE_USAGE_SAMPLED_BIT,
++                          VK_IMAGE_ASPECT_COLOR_BIT))
++        return false;
++    // A view shaders can read has one aspect.
++    VkImageViewCreateInfo vci{};
++    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++    vci.image = depth_.image();
++    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
++    vci.format = pick_depth_format(ctx_->physical_device());
++    vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
++    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &depth_view_) != VK_SUCCESS)
++        return false;
++    const VkImageView views[2] = {finished_.view(), depth_.view()};
++    VkFramebufferCreateInfo fbci{};
++    fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
++    fbci.renderPass = render_pass_;
++    fbci.attachmentCount = 2;
++    fbci.pAttachments = views;
++    fbci.width = extent_.width;
++    fbci.height = extent_.height;
++    fbci.layers = 1;
++    if (vkCreateFramebuffer(ctx_->device(), &fbci, nullptr, &finished_framebuffer_) != VK_SUCCESS)
++        return false;
++    if (!look_.create(*ctx_, extent_, colour_.view(), depth_view_, render_pass_)) {
++        std::fprintf(stderr, "render: %s\n", look_.error().c_str());
++        return false;
++    }
++    look_failed_ = false;
++    return true;
++}
++
+ void Offscreen::destroy() {
+     if (ctx_ && ctx_->device() && pending_)
+         wait();
+     if (ctx_ && ctx_->device()) {
+         VkDevice dev = ctx_->device();
++        look_.destroy();
++        vkDestroyFramebuffer(dev, finished_framebuffer_, nullptr);
++        vkDestroyImageView(dev, depth_view_, nullptr);
++        vkDestroyRenderPass(dev, scene_pass_, nullptr);
+         if (fence_)
+             vkDestroyFence(dev, fence_, nullptr);
+         if (pool_)
+@@ -167,6 +224,11 @@ void Offscreen::destroy() {
+     cmd_ = VK_NULL_HANDLE;
+     framebuffer_ = VK_NULL_HANDLE;
+     render_pass_ = VK_NULL_HANDLE;
++    finished_framebuffer_ = VK_NULL_HANDLE;
++    depth_view_ = VK_NULL_HANDLE;
++    scene_pass_ = VK_NULL_HANDLE;
++    look_failed_ = looked_ = false;
++    finished_.destroy();
+     readback_.destroy();
+     colour_.destroy();
+     depth_.destroy();
+@@ -190,6 +252,21 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+         return false;
+     }
+ 
++    // The toy look (dreamcomp), only over a 3D world. The focus follows slowly, so it does not
++    // jump when something passes through the middle of the screen, but at once after a cut.
++    const LookOptions& look = look_options();
++    const float focus =
++        look.mode == LookOptions::Mode::Off ? 0.0f : focus_distance(frame, look.hud_z);
++    looked_ = focus > 0.0f && make_look();
++    if (looked_) {
++        const float ratio = focus_ > 0.0f ? focus / focus_ : 0.0f;
++        focus_ = ratio > 0.75f && ratio < 1.33f ? focus_ + (focus - focus_) * 0.08f : focus;
++    } else {
++        focus_ = 0.0f;
++    }
++    renderer.hud_z = look.hud_z;
++    renderer.smooth_world = looked_ && look.mode == LookOptions::Mode::Toy;
++
+     renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+ 
+     // The presenter may still be sampling the previous frame from this image in a command buffer
+@@ -203,7 +280,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+     clears[1].depthStencil = {0.0f, 0};  // the hardware's depth grows towards the viewer
+     VkRenderPassBeginInfo rpbi{};
+     rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+-    rpbi.renderPass = render_pass_;
++    rpbi.renderPass = looked_ ? scene_pass_ : render_pass_;
+     rpbi.framebuffer = framebuffer_;
+     rpbi.renderArea.extent = extent_;
+     rpbi.clearValueCount = 2;
+@@ -215,8 +292,22 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+     const VkRect2D scissor{{0, 0}, extent_};
+     vkCmdSetViewport(cmd_, 0, 1, &viewport);
+     vkCmdSetScissor(cmd_, 0, 1, &scissor);
++    renderer.part = looked_ ? Renderer::Part::World : Renderer::Part::All;
+     renderer.draw(cmd_, frame, geometry, extent_);
+     vkCmdEndRenderPass(cmd_);
++    if (looked_) {
++        look_.record(cmd_, look, focus_);
++        rpbi.renderPass = render_pass_;
++        rpbi.framebuffer = finished_framebuffer_;
++        vkCmdBeginRenderPass(cmd_, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
++        vkCmdSetViewport(cmd_, 0, 1, &viewport);
++        vkCmdSetScissor(cmd_, 0, 1, &scissor);
++        look_.finish(cmd_);
++        renderer.part = Renderer::Part::Hud;
++        renderer.draw(cmd_, frame, geometry, extent_);
++        renderer.part = Renderer::Part::All;
++        vkCmdEndRenderPass(cmd_);
++    }
+ 
+     // The render pass left the colour image as a transfer source, so the copy needs no barrier of
+     // its own; the subpass dependency above orders it.
+@@ -224,7 +315,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+         VkBufferImageCopy copy{};
+         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+         copy.imageExtent = {extent_.width, extent_.height, 1};
+-        vkCmdCopyImageToBuffer(cmd_, colour_.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++        vkCmdCopyImageToBuffer(cmd_, output(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                readback_.handle(), 1, &copy);
+     } else {
+         // Direct present: hand the image to the fragment shader instead of copying it out.
+@@ -235,7 +326,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;  // the render pass's final layout
+         b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+-        b.image = colour_.image();
++        b.image = output();
+         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+         vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+@@ -291,14 +382,14 @@ bool Offscreen::copy_to_host() {
+     b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+-    b.image = colour_.image();
++    b.image = output();
+     b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          0, 0, nullptr, 0, nullptr, 1, &b);
+     VkBufferImageCopy copy{};
+     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+     copy.imageExtent = {extent_.width, extent_.height, 1};
+-    vkCmdCopyImageToBuffer(cmd_, colour_.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++    vkCmdCopyImageToBuffer(cmd_, output(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            readback_.handle(), 1, &copy);
+     std::swap(b.oldLayout, b.newLayout);
+     b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+diff --git a/engine/render/src/vk/renderer.cpp b/engine/render/src/vk/renderer.cpp
+index fab7539..9a14abe 100644
+--- a/engine/render/src/vk/renderer.cpp
++++ b/engine/render/src/vk/renderer.cpp
+@@ -2,6 +2,8 @@
+ #include <cmath>
+ #include "dream/render/vk/renderer.h"
+ 
++#include "dream/render/look.h"
++
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+@@ -367,8 +369,10 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
+     struct Use {
+         std::uint32_t tcw = 0, tsp = 0;
+         bool tiled = false;
++        bool smooth = false;
+     };
+     std::unordered_map<std::uint64_t, Use> used;
++    const auto* solid = &frame.lists[static_cast<unsigned>(ListType::Opaque)];
+     for (const auto& list : frame.lists)
+         for (const Polygon& p : list) {
+             if (!pcw_texture(p.pcw))
+@@ -377,9 +381,10 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
+             u.tcw = p.tcw;
+             u.tsp = p.tsp;
+             u.tiled = u.tiled || polygon_tiles(frame, p);
++            u.smooth = u.smooth || (smooth_world && &list == solid && !on_hud_layer(frame, p, hud_z));
+         }
+     for (const auto& [key, u] : used)
+-        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled, stride_width);
++        frame_sets_[key] = textures_.get(upload, u.tcw, u.tsp, u.tiled, stride_width, u.smooth);
+ }
+ 
+ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
+@@ -419,7 +424,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+     const VkDeviceSize bytes = staging_.size() * sizeof(float);
+     // A ring of vertex buffers (dreamcomp): with renders pipelined, and with an interpolated
+     // frame drawn beside each real one, the buffer a previous draw is still reading must not be
+-    // rewritten. Each target waits for its own previous frame, so four in rotation suffice.
++    // rewritten. Each target waits for its own previous frame, so four in rotation suffice
++    // (eight when each frame is drawn in two parts).
+     HostBuffer& vertices_ = vertex_ring_[ring_next_];
+     ring_next_ = (ring_next_ + 1) % kVertexRing;
+     if (!vertices_.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+@@ -474,6 +480,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+     const bool per_triangle = geometry.autosort && !std::getenv("DREAM_STRIP_SORT");
+     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
+         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
++            if (part != Part::All && on_hud_layer(frame, p, hud_z) != (part == Part::Hud))
++                continue;
+             if (blended && per_triangle && p.count > 3) {
+                 for (std::uint32_t i = 0; i + 2 < p.count; ++i) {
+                     const Vertex& a = frame.vertices[p.first + i];
+@@ -564,7 +572,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+     const bool clip_off = std::getenv("DREAM_NO_TILE_CLIP") != nullptr;
+     VkPipeline bound = VK_NULL_HANDLE;
+     modifier_triangles = 0;
+-    bool volumes_drawn = false;
++    bool volumes_drawn = part == Part::Hud;  // they belong to the world
+     for (std::size_t index = 0; index < items.size(); ++index) {
+         const Item& item = items[index];
+         if (!volumes_drawn && index == translucent_start) {
+diff --git a/engine/render/src/vk/texture_cache.cpp b/engine/render/src/vk/texture_cache.cpp
+index 8d9f823..70f0986 100644
+--- a/engine/render/src/vk/texture_cache.cpp
++++ b/engine/render/src/vk/texture_cache.cpp
+@@ -1,6 +1,7 @@
+ // See texture_cache.h.
+ #include "dream/render/vk/texture_cache.h"
+ 
++#include "dream/render/look.h"
+ #include "dream/render/png.h"
+ 
+ #include <cstdlib>
+@@ -322,7 +323,7 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
+ }
+ 
+ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::uint32_t tsp,
+-                                  bool tiled, std::uint32_t stride_width) {
++                                  bool tiled, std::uint32_t stride_width, bool smooth) {
+     if (!vram_ || !ctx_)
+         return VK_NULL_HANDLE;
+     // The size lives in the TSP word, the rest in the TCW; together they identify the texture, and
+@@ -335,7 +336,8 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
+                         (static_cast<std::uint64_t>((tsp >> 8) & 0x7FFu) << 7) |
+                         // TEXT_CONTROL's stride changes how the rows are read, so the same
+                         // words with a different stride are a different texture.
+-                        (static_cast<std::uint64_t>(stride_width & 0x7FFu) << 18);
++                        (static_cast<std::uint64_t>(stride_width & 0x7FFu) << 18) |
++                        (smooth ? 1ull << 29 : 0ull);
+     // Indexed textures: fold in the content of the palette banks they read (dreamcomp), so a
+     // palette change selects a different entry instead of invalidating this one.
+     {
+@@ -446,6 +448,15 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
+             }
+         }
+     }
++    if (smooth && !replacement) {
++        const auto t0 = std::chrono::steady_clock::now();
++        smooth_texture(pixels, e.info.width, e.info.height, tiled);
++        for (std::size_t l = 0; l < mips.size(); ++l)
++            smooth_texture(mips[l], e.info.width >> (l + 1), e.info.height >> (l + 1), tiled);
++        decode_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                                    std::chrono::steady_clock::now() - t0)
++                                                    .count());
++    }
+     const auto t_upload = std::chrono::steady_clock::now();
+     const bool uploaded =
+         replacement
+diff --git a/engine/render/tests/test_look.cpp b/engine/render/tests/test_look.cpp
+new file mode 100644
+index 0000000..1bb1c35
+--- /dev/null
++++ b/engine/render/tests/test_look.cpp
+@@ -0,0 +1,68 @@
++#include <algorithm>
++#include <cmath>
++
++#include "doctest.h"
++#include "dream/render/look.h"
++
++using namespace dream::render;
++
++namespace {
++std::uint32_t grey(int v) {
++    const auto g = static_cast<std::uint32_t>(std::clamp(v, 0, 255));
++    return 0x80000000u | g | (g << 8) | (g << 16);
++}
++int red(std::uint32_t c) { return static_cast<int>(c & 0xFFu); }
++
++void add(Frame& f, ListType list, float x, float y, float z, float dz) {
++    Polygon p;
++    p.first = static_cast<std::uint32_t>(f.vertices.size());
++    p.count = 3;
++    for (int i = 0; i < 3; ++i) {
++        Vertex v{};
++        v.x = x + static_cast<float>(i);
++        v.y = y;
++        v.z = z + dz * static_cast<float>(i);
++        f.vertices.push_back(v);
++    }
++    f.lists[static_cast<unsigned>(list)].push_back(p);
++}
++}  // namespace
++
++TEST_CASE("smoothing takes the grain and keeps a drawn line and alpha") {
++    constexpr int n = 64;
++    std::vector<std::uint32_t> t(n * n);
++    for (int y = 0; y < n; ++y)
++        for (int x = 0; x < n; ++x)
++            t[static_cast<std::size_t>(y * n + x)] =
++                x >= 30 && x < 34 ? grey(20) : grey(160 + ((x * 7 + y * 13) % 5 - 2) * 6);
++    smooth_texture(t, n, n, true);
++    int lo = 255, hi = 0;
++    for (int y = 0; y < n; ++y)
++        for (int x = 0; x < 16; ++x) {
++            lo = std::min(lo, red(t[static_cast<std::size_t>(y * n + x)]));
++            hi = std::max(hi, red(t[static_cast<std::size_t>(y * n + x)]));
++        }
++    CHECK(hi - lo <= 6);  // 24 before
++    CHECK(red(t[32 * n + 32]) < 45);
++    CHECK((t[0] >> 24) == 0x80u);
++}
++
++TEST_CASE("small textures and short buffers are left alone") {
++    std::vector<std::uint32_t> t{1, 2, 3, 4};
++    const auto before = t;
++    smooth_texture(t, 2, 2, false);
++    smooth_texture(t, 64, 64, false);
++    CHECK(t == before);
++}
++
++TEST_CASE("the focus is the middle of the world, and a flat picture has none") {
++    Frame f;
++    for (int i = 0; i < 60; ++i) add(f, ListType::Opaque, 300, 200, 0.001f, 0.0000001f);
++    add(f, ListType::Opaque, 300, 200, 1.0f, 0.0f);  // a counter on the 2D layer
++    CHECK(focus_distance(f, 0.2f) == doctest::Approx(1000.0f).epsilon(0.01));
++    CHECK(on_hud_layer(f, f.lists[0].back(), 0.2f));
++    CHECK_FALSE(on_hud_layer(f, f.lists[0].front(), 0.2f));
++    Frame picture;
++    for (int i = 0; i < 60; ++i) add(picture, ListType::Opaque, 300, 200, 0.001f, 0.0f);
++    CHECK(focus_distance(picture, 0.2f) == 0.0f);
++}
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index aec7ee3..8ec7a1a 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -70,6 +70,17 @@ struct PortInfo {
+     };
+     HudRule hud;
+ 
++    // The toy look (engine/render look.h): the 3D world drawn like a small model, the 2D layer sharp
++    // on top. Offered as the setting `look` (original / miniature / toy) when the port says where
++    // its 2D layer is and how its camera looks at the world.
++    struct LookRule {
++        bool enabled = false;
++        float hud_z = 0.2f;                       // 1/w at or above this is the 2D layer
++        float up[3] = {0.0f, -0.573f, -0.819f};   // the world's up in view space (y down, z away)
++        float focal = 1.45f;                      // focal length over the picture's height
++    };
++    LookRule look;
++
+     // New music for the disc's CD tracks: the name of a folder with trackNN.flac files (tag LOOPSTART:
+     // the sample a repeat goes back to), looked for next to the program, then next to its settings.
+     // Null: none. The player switches with the setting `music` (new / original).
+diff --git a/src/core.cpp b/src/core.cpp
+index 39a2e32..4b4da9c 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -26,6 +26,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "dream/render/look.h"
+ #include "dream/render/display_list.h"
+ #include "dream/runtime/host_ext.h"
+ #include "dream/runtime/system.h"
+@@ -867,6 +868,17 @@ private:
+         o.display_aspect = 0.0f;
+         const std::string lines = g_settings.get("scanlines", "off");
+         o.scanlines = lines == "light" ? 0.3f : lines == "medium" ? 0.5f : lines == "strong" ? 0.75f : 0.0f;
++        using Look = dream::render::LookOptions;
++        Look& look = dream::render::look_options();
++        const std::string wanted = g_port && g_port->look.enabled ? g_settings.get("look", "original") : "original";
++        look.mode = wanted == "toy"         ? Look::Mode::Toy
++                    : wanted == "miniature" ? Look::Mode::Miniature
++                                            : Look::Mode::Off;
++        if (g_port) {
++            look.hud_z = g_port->look.hud_z;
++            look.focal = g_port->look.focal;
++            std::copy_n(g_port->look.up, 3, look.up);
++        }
+ #endif
+     }
+ 
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index ae65d05..8bf39cd 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -960,6 +960,15 @@ std::string MenuUi::tab_graphics() {
+                        draft_.get_bool("fullscreen", false) ? "true" : "false",
+                        "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
+                        true);
++    if (cfg_.port && cfg_.port->look.enabled)
++        s += row_radio("look", "Look",
++                       {{"original", "Original"}, {"miniature", "Miniature"}, {"toy", "Toy"}},
++                       draft_.get("look", "original"),
++                       "<b>Miniature</b> shows the world like a small model: soft shadows where things "
++                       "touch, blur in front and behind, richer colours.<br/><br/><b>Toy</b> also "
++                       "smooths the surfaces and makes them shine like plastic.<br/><br/>Both need a "
++                       "faster graphics card. If the game slows down, lower the resolution.",
++                       true);
+     s += row_radio("scanlines", "Scanlines",
+                    {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
+                    draft_.get("scanlines", "off"),
+@@ -1237,6 +1246,9 @@ void MenuUi::adjust(const std::string& key, int step) {
+     } else if (key == "frame_timing") {
+         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
+                                          draft_.get("frame_timing", "display"), step));
++    } else if (key == "look") {
++        draft_.set("look", cycle({{"original", ""}, {"miniature", ""}, {"toy", ""}},
++                                 draft_.get("look", "original"), step));
+     } else if (key == "scanlines") {
+         draft_.set("scanlines", cycle({{"off", ""}, {"light", ""}, {"medium", ""}, {"strong", ""}},
+                                       draft_.get("scanlines", "off"), step));
+-- 
+2.54.0 (Apple Git-157)
+

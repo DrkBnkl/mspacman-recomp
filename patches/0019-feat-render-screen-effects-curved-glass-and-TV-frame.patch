@@ -1,0 +1,1160 @@
+From e549cb537d80691e768119026bd00fc1d4a8152a Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:57:30 +0100
+Subject: [PATCH 19/21] feat(render): screen effects, curved glass and TV
+ frames; play all original
+
+- Seven kinds of screen instead of scanlines alone, an older scanlines setting still counts
+- A computed television or arcade cabinet around the picture
+- play_original: picture, sound and rules as on the console, own settings kept
+- The original view also drops extras a port marks as picture only, and the Steam Deck's right pad
+  counts when Steam sends it as a mouse click
+- The model effect is greyed out with the original look
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |  11 +-
+ docs/engine-changes.md                        |   1 +
+ .../render/include/dream/render/vk/present.h  |  19 +-
+ engine/render/shaders/present.frag            | 322 ++++++++++++++++--
+ engine/render/shaders/present.vert            |  13 +-
+ engine/render/src/vk/present.cpp              |  26 +-
+ engine/runtime/boot/boot_main.cpp             |  11 +-
+ include/dreamcomp/port.h                      |   1 +
+ include/dreamcomp/settings.h                  |  14 +
+ src/core.cpp                                  |  82 ++++-
+ src/frontend/menu_ui.cpp                      | 123 +++++--
+ src/frontend/menu_ui.h                        |   5 +-
+ src/frontend/overlay.cpp                      |  27 +-
+ 13 files changed, 567 insertions(+), 88 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index f448981..2fb26ee 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -41,7 +41,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ |---|---|---|
+ | Game (`settings/general`) | Original view (what its button switches, below), Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+-| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Model effect (Light / Medium / Strong / Extreme, setting `look_strength`; live), Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
++| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Look (Original / Miniature / Toy; live; only with `PortInfo::look`), Model effect (Light / Medium / Strong / Extreme, setting `look_strength`; live), greyed out with the Original look), Screen effect (setting `screen`: scanlines / trinitron / television / arcade / composite / lcd / mono; live) and Effect strength (`screen_strength`; an older `scanlines = light` still counts), Curved glass (`screen_curve`), TV frame (`tv_frame`: wood / black / arcade; the picture shrinks to 85 %), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+ **Aspect ratio.** `aspect = original`: the console's 4:3 picture, black bars when the window is
+ wider or taller, never stretched. `aspect = expanded`: the game's view is widened to the window's
+@@ -62,8 +62,13 @@ next start carry a *Next start* badge and say so in the description. Loading a d
+ not a setting: a verified disc is remembered at once; a wrong release or unreadable image is
+ explained in a message and not kept.
+ 
+-**Original view.** F3 or a pad's right stick, pushed in while playing, shows the game as the console
+-did: look, scanlines, 4:3 and 1x resolution, and with `original_view = all` (the default; `picture`
++**Play all original** (`play_original`, Game tab) plays everything as on the console: the original
++view's values for picture and sound, and the port's cheats and extras off (`on_vblank` gets empty
++settings). The player's settings are kept; their rows are greyed out and show what is in effect.
++
++**Original view.** F3 or a pad's right stick (on a Steam Deck also a left mouse click, which its right
++pad sends in some Steam layouts), pushed in while playing, shows the game as the console
++did: look, screen effect, frame, extras marked `Cheat::picture`, 4:3 and 1x resolution, and with `original_view = all` (the default; `picture`
+ leaves the sound alone) the disc's music, the original effects and clipping. Pressed again, or when a
+ setting is changed in the menu, the player's settings are back; they are never overwritten
+ (`in_effect` in `src/core.cpp`).
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index c1e9dde..31e358b 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -114,6 +114,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/runtime/src/maple/maple.cpp`, `engine/runtime/tests/test_maple.cpp` | The vibration pack's frequency counts half hertz, so one pulse lasts 2000 / (f + 1) ms | The pack reports 0x07 to 0x3B for its 4 to 30 Hz; pulses were half as long as they should be | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/include/dream/render/vk/renderer.h`, `engine/render/src/vk/look.cpp`, `engine/render/src/vk/offscreen.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/shaders/look.glsl`, `engine/render/shaders/look_final.frag`, `engine/render/shaders/look_light.frag`, `engine/render/shaders/look_normal.frag`, `engine/render/shaders/look_soft.frag`, `engine/render/tests/test_look.cpp` | The toy look: `strength` (thinner band in focus, deeper contact shadows, shadows cast by one lamp, contrast); `flat_text` keeps text drawn among the world on the 2D layer; blended figures write their depth and can be the focus; black stays black under glow and shine | dreamcomp setting `look_strength` = 1 to 4; 1 is the look as it was | not offered yet |
+ | 2026-12-22 | `engine/render/src/vk/window.cpp` | macOS: fullscreen as a borderless window on the current Space | A Space of its own means a switch, during which another program can take the keyboard focus | not offered yet |
++| 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}`, `engine/runtime/boot/boot_main.cpp` | `PresentOptions::screen` / `screen_strength` replace `scanlines`: seven kinds of screen (scanlines, aperture grille, slot mask, arcade, composite, LCD, monochrome); `bulge`; `frame`: a computed television or cabinet around the picture, which mirrors itself in it. The triangle now covers the whole target. `DREAM_WINDOW_SIZE=WxH` sets the window size for pictures | Settings menu: Screen effect, Curved glass, TV frame |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/render/include/dream/render/vk/present.h b/engine/render/include/dream/render/vk/present.h
+index 5d944bd..69b076f 100644
+--- a/engine/render/include/dream/render/vk/present.h
++++ b/engine/render/include/dream/render/vk/present.h
+@@ -34,8 +34,23 @@ struct PresentOptions {
+     // Shape the picture is shown at; 0 means its own (640x480 -> 4:3). An anamorphic widescreen
+     // mode renders a 16:9 view into the 4:3 framebuffer and sets 16/9 here to undo the squeeze.
+     float display_aspect = 0.0f;
+-    // Dark gaps between the picture's lines, as on a tube: 0 none, 1 black gaps.
+-    float scanlines = 0.0f;
++    // What the picture is shown on. Every kind draws at the window's own resolution.
++    enum class Screen : std::uint8_t {
++        Plain,
++        Scanlines,   // dark gaps between the lines
++        Trinitron,   // a tube with an aperture grille: upright stripes, sharp
++        Television,  // a living-room tube: slot mask, soft colours
++        Arcade,      // an arcade monitor: deep gaps, glow
++        Composite,   // a yellow video cable: smeared colours, dots on edges
++        Lcd,         // an early handheld's grid
++        Mono,        // a black and white television
++    };
++    Screen screen = Screen::Plain;
++    float screen_strength = 0.5f;  // 0..1
++    float bulge = 0.0f;            // how far the glass bulges: 0 flat, 0.1 strong
++    // A frame around the picture, which shrinks to make room for it. Drawn by the shader.
++    enum class Frame : std::uint8_t { None, Wood, Black, Cabinet };
++    Frame frame = Frame::None;
+ };
+ 
+ // Output rows one scanline takes in a picture `rows` high: about 240 lines, as arcade monitors
+diff --git a/engine/render/shaders/present.frag b/engine/render/shaders/present.frag
+index d00feaf..bd2ce6b 100644
+--- a/engine/render/shaders/present.frag
++++ b/engine/render/shaders/present.frag
+@@ -19,7 +19,10 @@ layout(push_constant) uniform Push {
+     vec2 texel;  // one source texel in texture coordinates
+     vec2 taps;   // source texels covered per output pixel, per axis; 1 when magnifying
+     vec4 mode;   // x: 1 keeps the texture's (premultiplied) alpha -- an overlay layer (dreamcomp)
+-                 // y: scanline strength 0..1; z: output rows per scanline; w: rows of the picture
++                 // y: unused; z: output rows per scanline; w: rows of the picture
++    vec4 view;   // xy: the picture's size in output pixels; z: width of the television's panel
++    vec4 fx;     // x: screen effect (PresentOptions::Screen); y: its strength 0..1;
++                 // z: how far the glass bulges; w: frame (PresentOptions::Frame)
+ } push;
+ 
+ layout(location = 0) in vec2 v_uv;
+@@ -29,43 +32,318 @@ layout(location = 0) out vec4 colour;
+ // looking at. Beyond that the extra taps buy less than they cost.
+ const int kMaxTaps = 4;
+ 
++const int kScanlines = 1, kTrinitron = 2, kTelevision = 3, kArcade = 4, kComposite = 5, kLcd = 6,
++          kMono = 7;
++const int kWood = 1, kBlack = 2, kCabinet = 3;
++
+ // Scanlines (dreamcomp): a dark gap between the lines, as on a tube. A line is a whole number of
+ // output rows, so the pattern is even at every window size instead of beating against the pixels.
+ // Bright lines are wider than dark ones, and the picture is lifted a little for the light lost.
+-vec3 scanlines(vec3 c) {
+-    if (push.mode.y <= 0.0)
+-        return c;
+-    const float row = floor(v_uv.y * push.mode.w);
+-    const float gap = 0.5 + 0.5 * cos(6.2831853 * fract(row / push.mode.z));
++// On bulging glass the lines bend, so there they are a smooth wave.
++float line_gap(float y) {
++    if (push.mode.z <= 0.0)
++        return 0.0;
++    const float row = y * push.mode.w;
++    return 0.5 + 0.5 * cos(6.2831853 * (push.fx.z > 0.0 ? (row - 0.5) / push.mode.z
++                                                        : fract(floor(row) / push.mode.z)));
++}
++
++vec3 scanlines(vec3 c, float y, float amount) {
+     const float light = max(c.r, max(c.g, c.b));
+-    const float lifted = 1.0 + 0.3 * push.mode.y;
+-    return min(c * lifted, 1.0) * (1.0 - push.mode.y * gap * (1.0 - 0.4 * light));
++    return min(c * (1.0 + 0.3 * amount), 1.0) * (1.0 - amount * line_gap(y) * (1.0 - 0.4 * light));
+ }
+ 
+-void main() {
+-    // The covering triangle reaches past the image once it is letterboxed or pillarboxed: nothing
+-    // outside the image is drawn, so the bars keep the clear colour (dreamcomp; this used to smear
+-    // the image's last row and column across them).
+-    if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThan(v_uv, vec2(1.0))))
+-        discard;
++// The picture at `uv`, every source texel under the output pixel averaged.
++vec4 picture(vec2 uv) {
+     // Rounded up, not truncated. A footprint of 2.67 texels wants three taps; taking two leaves a
+     // third of it unsampled, which is the aliasing this exists to remove. The small bias keeps a
+     // 1:1 image on the single-tap path, where any averaging would only blur it -- without it a
+     // footprint of 1.33, which is what --scale 2 produces in a 960x720 window, would round down to
+     // one tap and get nothing.
+     const ivec2 n = ivec2(clamp(ceil(push.taps - 0.05), vec2(1.0), vec2(float(kMaxTaps))));
+-    if (n.x == 1 && n.y == 1) {
+-        const vec4 t = texture(image, v_uv);
+-        colour = push.mode.x > 0.5 ? t : vec4(scanlines(t.rgb), 1.0);
+-        return;
+-    }
++    if (n.x == 1 && n.y == 1)
++        return texture(image, uv);
+     // Taps are spread one source texel apart and centred on the output pixel, so the footprint is
+     // the region that pixel actually covers rather than something offset to one side of it.
+-    const vec2 first = v_uv - 0.5 * (vec2(n) - 1.0) * push.texel;
++    const vec2 first = uv - 0.5 * (vec2(n) - 1.0) * push.texel;
+     vec4 sum = vec4(0.0);
+     for (int y = 0; y < n.y; ++y)
+         for (int x = 0; x < n.x; ++x)
+             sum += texture(image, first + vec2(float(x), float(y)) * push.texel);
+-    sum /= float(n.x * n.y);
+-    colour = push.mode.x > 0.5 ? sum : vec4(scanlines(sum.rgb), 1.0);
++    return sum / float(n.x * n.y);
++}
++
++float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
++
++// A wide, cheap blur: `r` is its radius in picture heights.
++vec3 blurred(vec2 uv, float r) {
++    const vec2 s = r * vec2(push.view.y / push.view.x, 1.0);
++    vec3 sum = texture(image, uv).rgb;
++    for (int i = 0; i < 12; ++i) {
++        const float a = 2.3999632 * float(i);
++        sum += texture(image, uv + s * sqrt((float(i) + 0.5) / 12.0) * vec2(cos(a), sin(a))).rgb;
++    }
++    return sum / 13.0;
++}
++
++// What a colour signal's narrow bandwidth does: brightness a little soft, colour smeared sideways.
++vec3 cable(vec2 uv, float amount) {
++    const float dx = 0.0016 * amount;  // of the picture's width
++    vec3 wide = vec3(0.0);
++    float bright = 0.0, total = 0.0, near = 0.0;
++    for (int i = -4; i <= 4; ++i) {
++        const vec3 c = texture(image, uv + vec2(float(i) * dx, 0.0)).rgb;
++        const float w = 1.0 - abs(float(i)) / 5.0;
++        // The colour arrives late, so it hangs over to the right.
++        wide += texture(image, uv + vec2((float(i) * 2.0 - 2.0) * dx, 0.0)).rgb * w;
++        total += w;
++        const float n = max(0.0, 1.0 - abs(float(i)) / 2.5);
++        bright += luma(c) * n;
++        near += n;
++    }
++    wide /= total;
++    return clamp(vec3(bright / near) + (wide - luma(wide)), 0.0, 1.0);
++}
++
++// The coloured phosphor in front of output pixel `at`: 1 where a colour shines, less elsewhere.
++vec3 stripes(float x) {
++    const float k = mod(floor(x), 3.0);
++    return vec3(k == 0.0, k == 1.0, k == 2.0);
++}
++
++vec3 screen(vec2 uv) {
++    const int kind = int(push.fx.x + 0.5);
++    const float s = push.fx.y;
++    if (kind == 0)
++        return picture(uv).rgb;
++    if (kind == kScanlines)
++        return scanlines(picture(uv).rgb, uv.y, push.mode.z > 0.0 ? s : 0.0);
++
++    const float dot_px = max(1.0, floor(push.view.y / 1080.0 + 0.5));
++    const vec2 at = floor(gl_FragCoord.xy / dot_px);
++    if (kind == kLcd) {
++        const vec3 c = picture(uv).rgb;
++        const vec2 cell = floor(uv * push.view.xy) / max(push.mode.z, 2.0);
++        const vec2 edge = step(fract(cell), vec2(0.999 / max(push.mode.z, 2.0)));
++        const float grid = max(edge.x, edge.y);
++        const vec3 washed = mix(c, vec3(luma(c)), 0.15 * s) * (1.0 - 0.08 * s) + 0.05 * s;
++        return min(washed * (1.0 + 0.25 * s), 1.0) * (1.0 - 0.6 * s * grid);
++    }
++
++    vec3 c = kind == kTelevision || kind == kComposite || kind == kMono
++                 ? cable(uv, kind == kComposite ? 0.5 + 1.5 * s : 0.3 + 0.5 * s)
++                 : picture(uv).rgb;
++    if (kind == kComposite) {
++        // Dots crawl along colour edges: brightness and colour share one wire.
++        const float edge = length(c - picture(uv).rgb);
++        const float dots = mod(at.x + at.y, 2.0) * 2.0 - 1.0;
++        return clamp(scanlines(c + 0.35 * s * edge * dots, uv.y, 0.25 * s), 0.0, 1.0);
++    }
++    if (kind == kMono)
++        c = vec3(luma(c)) * vec3(0.93, 0.98, 1.04);
++
++    // Light adds up in linear terms: the glow, the gaps and the phosphor work on squared values.
++    const vec3 halo = blurred(uv, kind == kArcade ? 0.022 : 0.014);
++    const float glow = s * (kind == kArcade ? 0.30 : 0.14);
++    vec3 l = c * c * (1.0 - 0.5 * glow) + halo * halo * glow;
++    const float bright = clamp(max(l.r, max(l.g, l.b)), 0.0, 1.0);
++    const float lines = min(s * (kind == kTrinitron ? 0.9 : kind == kArcade ? 1.7 : 0.8), 0.95);
++    float gaps = 1.0 - lines * line_gap(uv.y) * (1.0 - 0.35 * bright);
++    vec3 mask = vec3(gaps);
++    float lift = 1.0 + 0.7 * lines;
++    if (kind != kMono) {
++        vec3 dots = stripes(at.x);
++        float deep = 1.1 * s;
++        if (kind != kTrinitron) {
++            // Slots: every other group of three sits half a slot lower, with a bar between slots.
++            const float shift = mod(floor(at.x / 3.0), 2.0) * 2.0;
++            const float bar = mod(at.y + shift, 4.0) < 1.0 ? 1.0 : 0.0;
++            dots *= 1.0 - 0.6 * bar;
++            deep = (kind == kTelevision ? 1.0 : 0.7) * s;
++        }
++        // Bright spots flood the mask, as they do on glass.
++        deep = min(deep, 0.85) * (1.0 - 0.3 * bright);
++        mask *= mix(vec3(1.0), dots, deep);
++        lift /= 1.0 - (kind == kTrinitron ? 0.6 : 0.64) * deep;
++    }
++    // Brighter first, with the brightest rounded off (all three colours alike, or yellow would turn
++    // green), then the gaps: they stay dark in bright places.
++    l *= lift;
++    l = min(l / (1.0 + max(max(l.r, max(l.g, l.b)) - 0.7, 0.0)), 1.25) * mask;
++    return sqrt(clamp(l, 0.0, 1.0));
++}
++
++// ---- the television around the picture ------------------------------------------------------------
++// Lengths are in picture heights, measured from the picture's middle, y down. All of it is
++// computed: there is no picture of a television in the program.
++
++float box(vec2 p, vec2 half_size, float r) {
++    const vec2 q = abs(p) - half_size + r;
++    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++}
++
++float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
++
++float noise(vec2 p) {
++    const vec2 i = floor(p);
++    vec2 f = fract(p);
++    f = f * f * (3.0 - 2.0 * f);
++    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
++               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
++}
++
++vec3 wood(vec2 p) {
++    const float wave = noise(p * vec2(1.6, 7.0)) * 2.2 + noise(p * vec2(4.0, 22.0)) * 0.7;
++    const float ring = 0.5 + 0.5 * sin(p.y * 46.0 + wave * 6.0);
++    const float fibre = noise(p * vec2(14.0, 420.0));
++    vec3 c = mix(vec3(0.20, 0.095, 0.045), vec3(0.42, 0.225, 0.11), ring * 0.65 + 0.2 * wave / 2.9);
++    return c * (0.8 + 0.35 * fibre);
++}
++
++// How much of a shape whose edge is `d` away covers this pixel.
++float cover(float d) { return clamp(0.5 - d * push.view.y, 0.0, 1.0); }
++
++vec3 knob(vec3 under, vec2 p, float r, float angle) {
++    const float d = length(p) - r;
++    under *= 1.0 - 0.55 * smoothstep(0.02, 0.0, length(p - vec2(0.004, 0.007)) - r);
++    const float side = dot(normalize(p + 1e-5), normalize(vec2(-0.5, -0.85)));
++    vec3 c = mix(vec3(0.12, 0.11, 0.10), vec3(0.62, 0.58, 0.50), 0.5 + 0.5 * side);
++    const float ridge = 0.5 + 0.5 * sin(atan(p.y, p.x) * 28.0);
++    c *= 0.8 + 0.25 * ridge;
++    const float cap = length(p) - r * 0.74;
++    c = mix(c, vec3(0.16, 0.15, 0.14) + 0.10 * (0.5 - p.y / r), cover(cap));
++    const vec2 dir = vec2(sin(angle), -cos(angle));
++    const float along = clamp(dot(p, dir), r * 0.2, r * 0.66);
++    c = mix(c, vec3(0.92, 0.88, 0.78), cover(length(p - dir * along) - r * 0.06));
++    return mix(under, c, cover(d));
++}
++
++vec3 television(vec2 p, vec2 half_screen, float glass) {
++    const int kind = int(push.fx.w + 0.5);
++    const float panel = push.view.z;
++    const float rim = 0.036;    // the dark trough between glass and cabinet, which mirrors the picture
++    const float border = 0.072;  // glass to the cabinet's outer edge
++    const vec2 lo = -half_screen - border, hi = half_screen + vec2(max(panel, border), border);
++    const vec2 mid = 0.5 * (lo + hi), half_box = 0.5 * (hi - lo);
++    const float body = kind == kCabinet ? -1.0 : box(p - mid, half_box, kind == kWood ? 0.035 : 0.05);
++    const float inner = box(p, half_screen + rim, 0.05);
++    // Where this spot mirrors the picture: folded back over the picture's nearest edge.
++    const vec2 nearest = clamp(p, -half_screen, half_screen);
++    const vec2 folded = clamp(nearest - (p - nearest) * 1.5, -half_screen, half_screen);
++    const vec2 mirror = folded / (2.0 * half_screen) + 0.5;
++
++    // The room, lit by the picture.
++    if (body > 0.0 && cover(body) <= 0.0) {
++        const vec3 glow = blurred(clamp(nearest / (2.0 * half_screen) + 0.5, 0.12, 0.88), 0.3);
++        const float shade = smoothstep(0.0, 0.10, body);
++        const vec3 wall = vec3(0.105, 0.090, 0.082) * (1.0 - 0.45 * abs(p.y));
++        return (wall + glow * 0.10 * exp(-body * 5.0)) * mix(0.35, 1.0, shade) +
++               (hash(gl_FragCoord.xy) - 0.5) / 255.0;
++    }
++
++    vec3 c;
++    const float up = -(p.y - mid.y) / half_box.y;  // 1 at the top edge, -1 at the bottom
++    if (kind == kWood) {
++        c = wood(p) * (0.85 + 0.25 * up);
++        const float edge = smoothstep(-0.014, 0.0, body);
++        c *= 1.0 + edge * (0.1 + 0.6 * clamp(up, -1.0, 1.0));
++        if (panel > 0.0) {
++            // The control panel: brushed metal, two dials, a loudspeaker.
++            const vec2 pc = vec2(half_screen.x + rim + 0.5 * (panel - rim) + 0.004, 0.0);
++            const vec2 ph = vec2(0.5 * (panel - rim) - 0.026, half_screen.y + 0.030);
++            const vec2 q = p - pc;
++            const float d = box(q, ph, 0.02);
++            c *= 1.0 - 0.5 * smoothstep(0.012, 0.0, d) * (1.0 - cover(d));
++            vec3 m = vec3(0.20, 0.185, 0.165) * (0.85 + 0.3 * noise(p * vec2(9.0, 700.0)));
++            m *= 1.0 - 0.35 * q.y;
++            const float r = min(ph.x * 0.62, 0.085);
++            m = knob(m, q - vec2(0.0, -ph.y + r + 0.045), r, 0.7);
++            m = knob(m, q - vec2(0.0, -ph.y + 3.0 * r + 0.085), r, -1.1);
++            const float top = -ph.y + 4.0 * r + 0.14, bottom = ph.y - 0.035;
++            const vec2 g = q - vec2(0.0, 0.5 * (top + bottom));
++            const float slots = box(g, vec2(ph.x - 0.025, 0.5 * (bottom - top)), 0.006);
++            const float bar = fract((g.y - 0.5 * (bottom - top)) / 0.024);
++            const vec3 grille = mix(vec3(0.025), vec3(0.30, 0.275, 0.24), smoothstep(0.45, 0.6, bar));
++            m = mix(m, grille, cover(slots));
++            const float line = smoothstep(-0.006, -0.002, d);
++            m = mix(m, vec3(0.55, 0.50, 0.40), line * 0.7);
++            c = mix(c, m, cover(d));
++        }
++        c = mix(c, vec3(0.60, 0.54, 0.42) * (0.8 + 0.3 * up), cover(abs(inner - 0.003) - 0.003));
++    } else if (kind == kBlack) {
++        c = vec3(0.085, 0.087, 0.094) * (1.0 + 0.45 * up);
++        c *= 0.95 + 0.10 * noise(p * 900.0);
++        c += 0.16 * smoothstep(-0.010, -0.002, body) * max(up, 0.0);
++        c += vec3(0.05) * smoothstep(0.004, 0.0, abs(inner - 0.004));
++        const vec2 lamp = p - vec2(half_screen.x - 0.02, half_screen.y + 0.055);
++        c = mix(c, vec3(0.95, 0.13, 0.08), cover(length(lamp) - 0.0045));
++        c += vec3(0.35, 0.03, 0.02) * exp(-length(lamp) * 110.0);
++    } else {
++        // An arcade cabinet's bezel: dark board to the window's edge, a coloured line, dots.
++        const float d = inner;
++        c = mix(vec3(0.035, 0.032, 0.075), vec3(0.012, 0.011, 0.028), smoothstep(0.0, 0.35, d));
++        const float line = abs(d - 0.030) - 0.0035;
++        c += vec3(1.0, 0.62, 0.08) * (cover(line) * 0.75 + 0.10 * exp(-max(line, 0.0) * 60.0));
++        const float line2 = abs(d - 0.085) - 0.0025;
++        c += vec3(0.95, 0.12, 0.40) * (cover(line2) * 0.65 + 0.08 * exp(-max(line2, 0.0) * 60.0));
++        if (abs(p.x) > half_screen.x + rim + 0.11) {
++            const vec2 dots = (fract(p / 0.075) - 0.5) * 0.075;
++            c = mix(c, vec3(0.80, 0.62, 0.50) * 0.45, cover(length(dots) - 0.0065));
++        }
++    }
++    // Light from the picture on the cabinet's front.
++    const vec3 near = blurred(mirror, 0.06);
++    c += near * near * 0.10 * exp(-max(inner, 0.0) * 22.0);
++
++    // The trough: nearly black, darker towards the glass, with the picture mirrored in it.
++    const float depth = clamp(glass / rim, 0.0, 1.0);
++    vec3 trough = vec3(0.020) + 0.030 * depth;
++    trough *= 1.0 + 0.5 * (p.y > nearest.y ? 1.0 : p.y < nearest.y ? -0.6 : 0.0);
++    trough += near * near * mix(0.42, 0.10, depth);
++    c = mix(c, trough, cover(inner));
++    if (kind != kCabinet)
++        c = mix(vec3(0.02), c, cover(body));
++    return c;
++}
++
++void main() {
++    if (push.mode.x > 0.5) {  // an overlay layer: as it is
++        if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThan(v_uv, vec2(1.0))))
++            discard;
++        colour = picture(v_uv);
++        return;
++    }
++    const float bulge = push.fx.z;
++    const int frame = int(push.fx.w + 0.5);
++    if (bulge <= 0.0 && frame == 0) {
++        // Nothing outside the image is drawn, so the bars keep the clear colour (dreamcomp; this
++        // used to smear the image's last row and column across them).
++        if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThan(v_uv, vec2(1.0))))
++            discard;
++        colour = vec4(screen(v_uv), 1.0);
++        return;
++    }
++    // Bulging glass: the picture's edges bow outwards to the frame, its corners draw in. Nothing
++    // of the picture is lost.
++    const vec2 c = v_uv * 2.0 - 1.0;
++    const vec2 bent = c + c * c.yx * c.yx * bulge;
++    const vec2 uv = bent * 0.5 + 0.5;
++    const vec2 half_screen = vec2(0.5 * push.view.x / push.view.y, 0.5);
++    const float glass = box(bent * half_screen, half_screen, 0.022);
++    const float inside = cover(glass);
++    vec3 out_colour = vec3(0.0);
++    if (inside > 0.0) {
++        out_colour = screen(clamp(uv, vec2(0.0), vec2(1.0)));
++        if (bulge > 0.0) {
++            // Thick glass: darker towards the edge, and a faint window's shine at the top left.
++            const vec2 e = uv * (1.0 - uv);
++            out_colour *= mix(1.0, clamp(pow(16.0 * e.x * e.y, 0.22), 0.0, 1.0), min(bulge * 6.0, 0.7));
++            out_colour += 0.030 * smoothstep(0.75, 0.0, length((uv - vec2(0.22, 0.10)) * vec2(1.0, 1.6)));
++        }
++    }
++    if (inside < 1.0 && frame != 0)
++        out_colour = mix(television(c * half_screen, half_screen, max(glass, 0.0)), out_colour, inside);
++    else
++        out_colour *= inside;
++    colour = vec4(out_colour, 1.0);
+ }
+diff --git a/engine/render/shaders/present.vert b/engine/render/shaders/present.vert
+index c523561..eae4530 100644
+--- a/engine/render/shaders/present.vert
++++ b/engine/render/shaders/present.vert
+@@ -1,7 +1,7 @@
+ #version 450
+ // One triangle large enough to cover the screen, so presenting a finished frame needs no vertex
+-// buffer at all. The texture coordinates come from the unscaled position, so shrinking the
+-// triangle letterboxes the image instead of stretching it.
++// buffer at all. It always covers the whole target; the texture coordinates are 0..1 inside the
++// picture and run past it outside, where the fragment stage draws bars or a television (dreamcomp).
+ //
+ // The block is declared whole in both stages because Vulkan gives the two one shared push-constant
+ // range; the fragment stage reads the two fields this one ignores.
+@@ -11,12 +11,15 @@ layout(push_constant) uniform Push {
+     vec2 texel;
+     vec2 taps;
+     vec4 mode;
++    vec4 view;
++    vec4 fx;
+ } push;
+ 
+ layout(location = 0) out vec2 v_uv;
+ 
+ void main() {
+-    v_uv = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+-    const vec2 pos = v_uv * 2.0 - 1.0;
+-    gl_Position = vec4(pos * push.scale + push.offset, 0.0, 1.0);
++    const vec2 pos =
++        vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2)) * 2.0 - 1.0;
++    v_uv = ((pos - push.offset) / push.scale) * 0.5 + 0.5;
++    gl_Position = vec4(pos, 0.0, 1.0);
+ }
+diff --git a/engine/render/src/vk/present.cpp b/engine/render/src/vk/present.cpp
+index 9ebcfac..e93a5d9 100644
+--- a/engine/render/src/vk/present.cpp
++++ b/engine/render/src/vk/present.cpp
+@@ -17,7 +17,9 @@ struct PushConstants {
+     float texel[2];  // one source texel in texture coordinates
+     float taps[2];   // source texels per output pixel, per axis; 1 or less when magnifying
+     float mode[4];   // x: 1 keeps the texture's alpha (overlay layer), 0 writes opaque;
+-                     // y, z, w: scanline strength, rows per line, rows of the picture
++                     // y: unused; z, w: rows per scanline, rows of the picture
++    float view[4];   // the picture's size in output pixels; the television's panel; unused
++    float fx[4];     // screen effect, its strength, bulge, frame
+ };
+ 
+ VkShaderModule make_module(VkDevice device, const std::uint32_t* code, std::size_t bytes) {
+@@ -405,7 +407,10 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
+     const float target_aspect =
+         static_cast<float>(target.width) / static_cast<float>(target.height);
+     PushConstants push{{1.0f, 1.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {1.0f, 1.0f},
+-                       {overlay_layer ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f}};
++                       {overlay_layer ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f},
++                       {0.0f, 0.0f, 0.0f, 0.0f},
++                       {static_cast<float>(opts.screen), std::clamp(opts.screen_strength, 0.0f, 1.0f),
++                        std::clamp(opts.bulge, 0.0f, 0.3f), static_cast<float>(opts.frame)}};
+     switch (opts.fit) {
+         case PresentOptions::Fit::Letterbox:
+             if (target_aspect > image_aspect)
+@@ -423,6 +428,20 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
+             break;
+     }
+ 
++    if (opts.frame != PresentOptions::Frame::None) {
++        // Room for the television: the picture shrinks, keeping its shape. A wooden set has its
++        // dials beside the picture when the window is wide enough; the whole set is centred.
++        constexpr float kFit = 0.85f, kBorder = 0.072f, kAir = 0.03f;  // in picture heights
++        push.scale[0] *= kFit;
++        push.scale[1] *= kFit;
++        const float in_heights = image_aspect / push.scale[0];  // the window's width
++        const float panel = std::min(in_heights - image_aspect - kBorder - 2.0f * kAir, 0.32f);
++        if (opts.frame == PresentOptions::Frame::Wood && panel > 0.2f) {
++            push.view[2] = panel;
++            push.offset[0] = -(panel - kBorder) / in_heights;
++        }
++    }
++
+     // How many source pixels each drawn pixel covers. --scale draws the guest's 640x480 at a
+     // multiple of that and the window is usually smaller than the result, so this is normally
+     // above 1 and the fragment shader averages rather than picking one sample out of several.
+@@ -431,10 +450,11 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
+     const float drawn_w = static_cast<float>(target.width) * push.scale[0];
+     const float drawn_h = static_cast<float>(target.height) * push.scale[1];
+     if (const float per_line = scanline_rows(drawn_h); per_line > 0.0f) {
+-        push.mode[1] = std::clamp(opts.scanlines, 0.0f, 1.0f);  // the overlay layer has none
+         push.mode[2] = per_line;
+         push.mode[3] = drawn_h;
+     }
++    push.view[0] = drawn_w;
++    push.view[1] = drawn_h;
+     push.texel[0] = 1.0f / static_cast<float>(width_);
+     push.texel[1] = 1.0f / static_cast<float>(height_);
+     if (drawn_w > 0.0f)
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 3ac8a55..e945bda 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -374,8 +374,15 @@ struct Live {
+         const std::uint32_t w =
+             static_cast<std::uint32_t>(static_cast<float>(kGuestWidth * scale) * wide + 0.5f);
+         const std::uint32_t h = kGuestHeight * scale;
+-        const std::uint32_t win_w = static_cast<std::uint32_t>(720.0f * (render_aspect > 0.0f ? render_aspect : 4.0f / 3.0f));
+-        if (!window.create(title.c_str(), win_w, 720, validation)) {
++        std::uint32_t win_w = static_cast<std::uint32_t>(720.0f * (render_aspect > 0.0f ? render_aspect : 4.0f / 3.0f));
++        std::uint32_t win_h = 720;
++        // DREAM_WINDOW_SIZE=1280x800 (dreamcomp): another screen's shape, for pictures and tests.
++        if (const char* e = std::getenv("DREAM_WINDOW_SIZE")) {
++            unsigned ew = 0, eh = 0;
++            if (std::sscanf(e, "%ux%u", &ew, &eh) == 2 && ew >= 64 && eh >= 64 && ew <= 8192 && eh <= 8192)
++                win_w = ew, win_h = eh;
++        }
++        if (!window.create(title.c_str(), win_w, win_h, validation)) {
+             error = window.error();
+             return false;
+         }
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 2f1eaf7..f62210a 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -98,6 +98,7 @@ struct PortInfo {
+         const char* name;  // in the menu
+         const char* help;
+         unsigned steps = 0;  // more than on/off: a row with Off, 1, 2 ... steps (get_int)
++        bool picture = false;  // changes only what is seen, at once: off in the original view too
+     };
+     const Cheat* cheats = nullptr;
+     unsigned cheat_count = 0;
+diff --git a/include/dreamcomp/settings.h b/include/dreamcomp/settings.h
+index 16bb40e..43a82dd 100644
+--- a/include/dreamcomp/settings.h
++++ b/include/dreamcomp/settings.h
+@@ -34,6 +34,20 @@ private:
+     bool dirty_ = false;
+ };
+ 
++// What the picture is shown on (`screen`) and how strongly (`screen_strength`: light, medium,
++// strong). Files from before there was more than scanlines hold `scanlines = light` and the like.
++// `s` is the settings, or the menu's draft of them.
++template <class S>
++std::string screen_effect(const S& s) {
++    const std::string old = s.get("scanlines", "off");
++    return s.get("screen", old == "light" || old == "medium" || old == "strong" ? "scanlines" : "off");
++}
++template <class S>
++std::string screen_strength(const S& s) {
++    const std::string old = s.get("scanlines", "off");
++    return s.get("screen_strength", old == "light" || old == "strong" ? old : "medium");
++}
++
+ // The platform config directory for `port_id` (created on demand by save()).
+ std::filesystem::path default_config_dir(const std::string& port_id);
+ 
+diff --git a/src/core.cpp b/src/core.cpp
+index 0d28c09..12607b2 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -19,6 +19,7 @@
+ #include <mutex>
+ #include <algorithm>
+ #include <cmath>
++#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+@@ -123,17 +124,28 @@ void drop_flag(std::vector<std::string>& a, const char* f, bool takes_value) {
+ // as long as it is on. Never saved; the player's settings stay as they are.
+ std::atomic<bool> g_original_view{false};
+ 
++// `play_original`: the whole game as on the console, picture, sound and rules. The player's other
++// settings are kept and come back when it is switched off.
++bool play_original() { return g_settings.get_bool("play_original", false); }
++
+ // The setting in effect: the player's, or the console's while the original view is on.
+ std::string in_effect(const std::string& key, const std::string& def) {
+     static const std::map<std::string, std::string> picture = {
+-        {"look", "original"}, {"scanlines", "off"}, {"aspect", "original"}, {"scale", "1"}};
++        {"look", "original"}, {"screen", "off"},      {"screen_curve", "off"},
++        {"tv_frame", "off"},  {"aspect", "original"}, {"scale", "1"}};
+     static const std::map<std::string, std::string> sound = {
+         {"music", "original"}, {"effects", "original"}, {"clip", "hard"}};
+-    if (g_original_view.load(std::memory_order_relaxed)) {
++    // Only for the whole game (play_original), not for a look at the original while playing.
++    static const std::map<std::string, std::string> rest = {
++        {"fps", "60"}, {"texture_pack", "off"}, {"mods", ""}};
++    const bool all = play_original();
++    if (all || g_original_view.load(std::memory_order_relaxed)) {
+         if (const auto it = picture.find(key); it != picture.end())
+             return it->second;
+         if (const auto it = sound.find(key);
+-            it != sound.end() && g_settings.get("original_view", "all") != "picture")
++            it != sound.end() && (all || g_settings.get("original_view", "all") != "picture"))
++            return it->second;
++        if (const auto it = rest.find(key); all && it != rest.end())
+             return it->second;
+     }
+     return g_settings.get(key, def);
+@@ -168,12 +180,12 @@ void add_input_and_mod_flags(std::vector<std::string>& args,
+                 break;
+             }
+     }
+-    if (!has_flag(args, "--original-music") && g_settings.get("music", "new") == "original")
++    if (!has_flag(args, "--original-music") && in_effect("music", "new") == "original")
+         args.push_back("--original-music");
+     if (g_port && g_port->effects_stream && !has_flag(args, "--effects-stream")) {
+         args.push_back("--effects-stream");
+         args.push_back(std::to_string(g_port->effects_stream));
+-        if (g_settings.get("effects", "soft") == "soft")
++        if (soft_effects())
+             args.push_back("--soft-effects");
+     }
+     for (const auto& [flag, key] : {std::pair{"--music-volume", "music_volume"}, {"--effects-volume", "effects_volume"}})
+@@ -182,11 +194,11 @@ void add_input_and_mod_flags(std::vector<std::string>& args,
+             args.push_back(flag);
+             args.push_back(std::to_string(level));
+         }
+-    if (!has_flag(args, "--soft-clip") && g_settings.get("clip", "hard") == "soft")
++    if (!has_flag(args, "--soft-clip") && in_effect("clip", "hard") == "soft")
+         args.push_back("--soft-clip");
+     if (has_flag(args, "--mod"))
+         return;
+-    const std::string mods = g_settings.get("mods");
++    const std::string mods = in_effect("mods", "");
+     std::size_t at = 0;
+     while (at < mods.size()) {
+         std::size_t comma = mods.find(',', at);
+@@ -217,7 +229,7 @@ void add_input_and_mod_flags(std::vector<std::string>& args,
+ // wins over the setting.
+ void add_texture_flags(std::vector<std::string>& args, const std::filesystem::path& config_dir) {
+     if (!has_flag(args, "--texture-pack")) {
+-        std::string pack = g_settings.get("texture_pack");
++        std::string pack = in_effect("texture_pack", "");
+         std::error_code ec;
+         if (pack.empty() && std::filesystem::is_directory(config_dir / "textures", ec))
+             pack = (config_dir / "textures").string();
+@@ -378,7 +390,7 @@ public:
+         // Frame rate (docs/INTERPOLATION.md): auto blends a frame between game frames on displays
+         // above 60 Hz; 120 forces it; 60 is the game's own rate only.
+         if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
+-            const std::string fps = g_settings.get("fps", "auto");
++            const std::string fps = in_effect("fps", "auto");
+             if (fps == "auto")
+                 args.push_back("--interpolate-auto");
+             else if (fps == "120")
+@@ -422,7 +434,7 @@ public:
+                 args.push_back("--window");
+             if (!has_flag(args, "--scale")) {
+                 args.push_back("--scale");
+-                args.push_back(std::to_string(std::clamp(g_settings.get_int("scale", kDefaultScale), 1, kMaxScale)));
++                args.push_back(std::to_string(std::clamp(std::atoi(in_effect("scale", std::to_string(kDefaultScale)).c_str()), 1, kMaxScale)));
+             }
+             if (!has_flag(args, "--vmu")) {
+                 const std::string vmu = g_settings.get(
+@@ -594,8 +606,20 @@ public:
+         follow_window();
+         if (g_port && g_port->widescreen)
+             g_port->widescreen(sys, widescreen() ? target_aspect() : 4.0f / 3.0f);
+-        if (g_port && g_port->on_vblank)
+-            g_port->on_vblank(sys, g_settings);
++        if (g_port && g_port->on_vblank) {
++            static Settings original;  // empty: every extra of the port is off
++            if (play_original()) {
++                g_port->on_vblank(sys, original);
++            } else if (g_original_view.load(std::memory_order_relaxed)) {
++                Settings seen = g_settings;
++                for (unsigned i = 0; i < g_port->cheat_count; ++i)
++                    if (g_port->cheats[i].picture)
++                        seen.set(g_port->cheats[i].key, "false");
++                g_port->on_vblank(sys, seen);
++            } else {
++                g_port->on_vblank(sys, g_settings);
++            }
++        }
+     }
+ 
+     // Widescreen HUD correction (PortInfo::hud, docs/HUD.md, src/hud.cpp) with the port's and the
+@@ -608,6 +632,8 @@ public:
+         if (!g_port || !g_port->hud.enabled)
+             return;
+         const bool watching = hud_watch_.load(std::memory_order_relaxed);
++        if (watching != hud_flat_)
++            apply_presentation();
+         const bool apply = widescreen() && hud_fix_;
+         if (!apply && !watching)
+             return;
+@@ -814,6 +840,11 @@ public:
+             return true;
+         if (overlay_open() || !frontend::is_original_view_button(ev))
+             return false;
++        // One push can arrive twice: as Steam's controller and as the device behind it.
++        const auto now = std::chrono::steady_clock::now();
++        if (now - original_view_at_ < std::chrono::milliseconds(200))
++            return true;
++        original_view_at_ = now;
+         g_original_view = !g_original_view;
+         std::printf("dreamcomp: original view %s\n", g_original_view ? "on" : "off");
+         apply_live();
+@@ -905,7 +936,7 @@ public:
+ private:
+     static bool widescreen() { return target_aspect() > 4.0f / 3.0f + 0.01f; }
+ 
+-    static void apply_presentation() {
++    void apply_presentation() {
+ #ifdef DREAMCOMP_HAS_PRESENTER
+         auto& o = dream::render::vk::present_options();
+         // Never stretched or cropped: the picture keeps its shape and the rest of the window is
+@@ -913,8 +944,27 @@ private:
+         o.fit = dream::render::vk::PresentOptions::Fit::Letterbox;
+         // The render target already has the picture's shape: show it as is.
+         o.display_aspect = 0.0f;
+-        const std::string lines = in_effect("scanlines", "off");
+-        o.scanlines = lines == "light" ? 0.3f : lines == "medium" ? 0.5f : lines == "strong" ? 0.75f : 0.0f;
++        using Present = dream::render::vk::PresentOptions;
++        const std::string screen = in_effect("screen", screen_effect(g_settings));
++        o.screen = screen == "scanlines"    ? Present::Screen::Scanlines
++                   : screen == "trinitron"  ? Present::Screen::Trinitron
++                   : screen == "television" ? Present::Screen::Television
++                   : screen == "arcade"     ? Present::Screen::Arcade
++                   : screen == "composite"  ? Present::Screen::Composite
++                   : screen == "lcd"        ? Present::Screen::Lcd
++                   : screen == "mono"       ? Present::Screen::Mono
++                                            : Present::Screen::Plain;
++        const std::string strength = screen_strength(g_settings);
++        o.screen_strength = strength == "light" ? 0.3f : strength == "strong" ? 0.75f : 0.5f;
++        // The HUD editor places its boxes over a flat picture that fills the window.
++        hud_flat_ = hud_watch_.load(std::memory_order_relaxed);
++        const std::string curve = hud_flat_ ? "off" : in_effect("screen_curve", "off");
++        o.bulge = curve == "slight" ? 0.035f : curve == "strong" ? 0.09f : 0.0f;
++        const std::string frame = hud_flat_ ? "off" : in_effect("tv_frame", "off");
++        o.frame = frame == "wood"     ? Present::Frame::Wood
++                  : frame == "black"  ? Present::Frame::Black
++                  : frame == "arcade" ? Present::Frame::Cabinet
++                                      : Present::Frame::None;
+         using Look = dream::render::LookOptions;
+         Look& look = dream::render::look_options();
+         const std::string wanted = g_port && g_port->look.enabled ? in_effect("look", "original") : "original";
+@@ -931,6 +981,7 @@ private:
+ #endif
+     }
+ 
++    std::chrono::steady_clock::time_point original_view_at_{};
+     bool save_on_exit_ = false;
+     std::filesystem::path config_path_, exe_dir_;
+     std::uint64_t vblanks_ = 0;
+@@ -950,6 +1001,7 @@ private:
+     bool hud_unsaved_ = false;
+     std::string hud_status_;
+     std::atomic<bool> hud_watch_{false};
++    bool hud_flat_ = false;  // the picture is shown flat and unframed for the HUD editor
+     std::atomic<bool> hud_paused_{false};
+     std::uint64_t hud_snap_seq_ = 0;
+     std::mutex hud_mutex_;  // hud_snapshot_ for the overlay thread
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 360aa19..1f33046 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -516,11 +516,11 @@ std::string MenuUi::name_html(const std::string& key, const std::string& name, b
+ }
+ 
+ std::string MenuUi::row_toggle(const std::string& key, const std::string& name, bool on,
+-                               const std::string& help, bool live) {
++                               const std::string& help, bool live, bool enabled) {
+     const std::string id = "r-" + key;
+     descs_[id] = {name, help, live};
+-    return "<div id=\"" + id + "\" class=\"prow focusable" + std::string() +
+-           "\" act=\"toggle:" + key + "\"><div class=\"plabel\">" + name_html(key, name, live) +
++    return "<div id=\"" + id + "\" class=\"prow" + (enabled ? " focusable" : " dim") +
++           "\" act=\"" + (enabled ? "toggle:" + key : std::string()) + "\"><div class=\"plabel\">" + name_html(key, name, live) +
+            "</div><div class=\"pvalue\"><span class=\"switch-label\">" + (on ? "On" : "Off") +
+            "</span><span class=\"switch" + (on ? " on" : "") +
+            "\"><span class=\"knob\"></span></span></div></div>";
+@@ -552,8 +552,8 @@ std::string MenuUi::row_radio(const std::string& key, const std::string& name,
+ }
+ 
+ std::string MenuUi::row_onoff(const std::string& key, const std::string& name, bool on,
+-                              const std::string& help, bool live) {
+-    return row_toggle(key, name, on, help, live);
++                              const std::string& help, bool live, bool enabled) {
++    return row_toggle(key, name, on, help, live, enabled);
+ }
+ 
+ std::string MenuUi::row_slider(const std::string& key, const std::string& name, int percent,
+@@ -582,9 +582,13 @@ std::string MenuUi::row_button(const std::string& id, const std::string& act,
+     return r;
+ }
+ 
++bool MenuUi::plays_original() const { return draft_.get_bool("play_original", false); }
++
+ bool MenuUi::draft_expanded() const {
+     if (!cfg_.port || !cfg_.port->widescreen)
+         return false;
++    if (plays_original())
++        return false;
+     const std::string a = draft_.get("aspect", "expanded");
+     return a != "original" && a != "4:3";
+ }
+@@ -659,9 +663,18 @@ std::string MenuUi::page_launcher() const {
+ 
+ std::string MenuUi::tab_general() {
+     std::string s;
++    const bool original = plays_original();
+     if (has_original_view(cfg_.port)) {
++        s += section("Original") +
++             row_onoff("play_original", "Play all original", original,
++                       "Plays the whole game as it was on the console: original look, 4:3 picture and "
++                       "resolution, the disc's music and effects, no help, no cheats and no added "
++                       "levels.<br/><br/>Your own settings are kept, greyed out, and come back when "
++                       "you switch this off. A level already running keeps its maze; the frame rate, "
++                       "mods and texture packs follow at the next start.",
++                       true);
+         const std::string button =
+-            has_pad() ? "Push the right stick in (or press F3)"
++            has_pad() ? "Push the right stick in, or press the Steam Deck's right pad (or F3),"
+                       : "Press F3 (or push a controller's right stick in)";
+         s += section("Original view: F3 or right stick click") +
+              row_radio("original_view", "Switches",
+@@ -669,25 +682,25 @@ std::string MenuUi::tab_general() {
+                        draft_.get("original_view", "all") == "picture" ? "picture" : "all",
+                        button + " while playing to see the game as the console showed it; press "
+                        "again to return to your settings.<br/><br/><b>Picture</b> switches the look, "
+-                       "scanlines, resolution and shape. <b>Picture and sound</b> also switches the "
++                       "screen effect, resolution and shape. <b>Picture and sound</b> also switches the "
+                        "music and the effects.<br/><br/>Your settings are not changed.",
+-                       true);
++                       true, !original);
+     }
+     if (cfg_.port && cfg_.port->cheats) {
+         s += section("Help and cheats");
+         for (unsigned i = 0; i < cfg_.port->cheat_count; ++i) {
+             const auto& c = cfg_.port->cheats[i];
+             if (!c.steps) {
+-                s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
++                s += row_onoff(c.key, c.name, !original && draft_.get_bool(c.key, false), c.help, true, !original);
+                 continue;
+             }
+-            const int now = std::max(draft_.get_int(c.key, 0), 0);
++            const int now = original ? 0 : std::max(draft_.get_int(c.key, 0), 0);
+             std::vector<Choice> choices{{"0", "Off"}};
+             for (unsigned n = 1; n <= c.steps; ++n)
+                 choices.push_back({std::to_string(n), std::to_string(n)});
+             if (now > static_cast<int>(c.steps))  // a larger number written into the file
+                 choices.push_back({std::to_string(now), std::to_string(now)});
+-            s += row_radio(c.key, c.name, choices, std::to_string(now), c.help, true);
++            s += row_radio(c.key, c.name, choices, std::to_string(now), c.help, true, !original);
+         }
+     }
+     s += section("System");
+@@ -696,11 +709,11 @@ std::string MenuUi::tab_general() {
+                     "turns rumble off.",
+                     true);
+     s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
+-                   draft_.get("fps", "auto"),
++                   original ? "60" : draft_.get("fps", "auto"),
+                    "<b>Auto</b> blends an in-between frame between the game's frames on displays "
+                    "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
+                    "game's own frames.<br/><br/>The game itself always runs at 60.",
+-                   false);
++                   false, !original);
+     s += row_radio("frame_timing", "Frame timing",
+                    {{"display", "Match display"}, {"exact", "Exact 59.94 Hz"}},
+                    draft_.get("frame_timing", "display") == "exact" ? "exact" : "display",
+@@ -951,34 +964,71 @@ bool MenuUi::capture_event(const SDL_Event& ev) {
+ std::string MenuUi::tab_graphics() {
+     const bool ws = cfg_.port && cfg_.port->widescreen;
+     const bool anam = cfg_.port && cfg_.port->widescreen_anamorphic;
+-    std::string s = section("Style");
++    // With "Play all original" the rows show what is in effect, and cannot be changed.
++    const bool original = plays_original();
++    const std::string look = original ? "original" : draft_.get("look", "original");
++    std::string s = original ? section("Play all original is on (Game tab)") : std::string();
++    s += section("Style");
+     if (cfg_.port && cfg_.port->look.enabled)
+         s += row_radio("look", "Look",
+                        {{"original", "Original"}, {"miniature", "Miniature"}, {"toy", "Toy"}},
+-                       draft_.get("look", "original"),
++                       look,
+                        "<b>Miniature</b> shows the world like a small model: soft shadows where things "
+                        "touch, blur in front and behind, richer colours.<br/><br/><b>Toy</b> also "
+                        "smooths the surfaces and makes them shine like plastic.<br/><br/>Both need a "
+                        "faster graphics card. If the game slows down, lower the resolution.",
+-                       true) +
++                       true, !original) +
+              row_radio("look_strength", "Model effect",
+                        {{"1", "Light"}, {"2", "Medium"}, {"3", "Strong"}, {"4", "Extreme"}},
+                        std::to_string(std::clamp(draft_.get_int("look_strength", 2), 1, 4)),
+                        "How much <b>Miniature</b> and <b>Toy</b> look like a model on a table, seen "
+                        "through a macro lens: a thinner band in focus, deeper shadows and stronger "
+                        "colours with every step.<br/><br/>With Extreme, things far from the middle "
+-                       "are very soft and harder to make out.",
+-                       true);
+-    s += row_radio("scanlines", "Scanlines",
+-                   {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
+-                   draft_.get("scanlines", "off"),
+-                   "Dark gaps between the picture's lines, as on an old television or arcade "
+-                   "monitor. The lines stay even at every window size; this menu is "
++                       "are very soft and harder to make out.<br/><br/>Only with Miniature or Toy.",
++                       true, look == "miniature" || look == "toy");
++    s += section("Screen");
++    const std::string screen = original ? "off" : screen_effect(draft_);
++    s += row_radio("screen", "Screen effect",
++                   {{"off", "Off"},
++                    {"scanlines", "Scanlines"},
++                    {"trinitron", "Trinitron"},
++                    {"television", "Television"},
++                    {"arcade", "Arcade"},
++                    {"composite", "Video cable"},
++                    {"lcd", "Handheld"},
++                    {"mono", "Black & white"}},
++                   screen,
++                   "<b>Scanlines</b>: dark gaps between the lines.<br/><b>Trinitron</b>: a sharp tube "
++                   "with fine upright stripes.<br/><b>Television</b>: a living-room tube, softer, with "
++                   "slots.<br/><b>Arcade</b>: deep gaps and glowing colours.<br/><b>Video cable</b>: "
++                   "smeared colours, as over the yellow plug.<br/><b>Handheld</b>: the grid of an old "
++                   "LCD.<br/><b>Black &amp; white</b>: an old set without colour.<br/><br/>This menu is "
+                    "drawn without them.",
+-                   true);
++                   true, !original);
++    s += row_radio("screen_strength", "Effect strength",
++                   {{"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
++                   screen_strength(draft_),
++                   "How clearly the screen effect shows.<br/><br/>Only with a screen effect.", true,
++                   screen != "off");
++    s += row_radio("screen_curve", "Curved glass",
++                   {{"off", "Flat"}, {"slight", "Slight"}, {"strong", "Strong"}},
++                   original ? "off" : draft_.get("screen_curve", "off"),
++                   "Bulges the picture like an old tube, with round corners. Nothing of the picture "
++                   "is cut off.",
++                   true, !original);
++    s += row_radio("tv_frame", "TV frame",
++                   {{"off", "Off"},
++                    {"wood", "Wooden TV"},
++                    {"black", "Black TV"},
++                    {"arcade", "Arcade cabinet"}},
++                   original ? "off" : draft_.get("tv_frame", "off"),
++                   "Puts a television or an arcade cabinet around the picture, which mirrors itself in "
++                   "the frame. The picture becomes a little smaller.<br/><br/>Looks best with the "
++                   "Original aspect ratio: then there is room for the dials beside the picture.",
++                   true, !original);
+     s += section("Picture");
+     const int top = std::clamp(cfg_.max_scale, 1, 8);
+-    const int scale = std::clamp(draft_.get_int("scale", cfg_.default_scale), 1, top);
++    const int scale = original ? 1 : std::clamp(draft_.get_int("scale", cfg_.default_scale), 1, top);
+     std::vector<Choice> scales;
+     for (int i = 1; i <= top; ++i)
+         scales.push_back({std::to_string(i), i == 1 ? std::string("Original") : std::to_string(i) + "x"});
+@@ -987,7 +1037,7 @@ std::string MenuUi::tab_graphics() {
+                    "sharper and needs a faster graphics card.<br/><br/>Now: " +
+                        esc(scale_label(scale, draft_aspect(), anam)) +
+                        (draft_expanded() ? " at 16:9; the width follows the window" : ""),
+-                   true);  // live: the render target is rebuilt at the next vblank
++                   true, !original);  // live: the render target is rebuilt at the next vblank
+     // As in the N64 recomps: the original 4:3 picture, or the view widened to the window.
+     s += row_radio("aspect", "Aspect ratio", {{"original", "Original"}, {"expanded", "Expanded"}},
+                    ws && draft_expanded() ? "expanded" : "original",
+@@ -995,7 +1045,7 @@ std::string MenuUi::tab_graphics() {
+                         "window is wider.<br/><br/><b>Expanded</b> widens the game's view to fill "
+                         "the window, whatever its shape, without stretching anything."
+                       : "This port shows the original 4:3 picture only.",
+-                   true, ws);
++                   true, ws && !original);
+     if (cfg_.can_window)
+         s += row_radio("fullscreen", "Window mode", {{"false", "Windowed"}, {"true", "Fullscreen"}},
+                        draft_.get_bool("fullscreen", false) ? "true" : "false",
+@@ -1029,36 +1079,37 @@ std::string MenuUi::tab_graphics() {
+ }
+ 
+ std::string MenuUi::tab_sound() {
++    const bool original = plays_original();
+     std::string s = section("Overall") + row_slider("volume", "Master volume",
+                                std::clamp(draft_.get_int("volume", 100), 0, 100),
+                                "The level of everything the game plays.", true);
+     s += row_radio("clip", "Loud sounds", {{"hard", "Original"}, {"soft", "Softened"}},
+-                   draft_.get("clip", "hard"),
++                   original ? "hard" : draft_.get("clip", "hard"),
+                    "<b>Original</b> is the console's own output: its mix is loud, and the loudest "
+                    "hits clip, which you hear as crackle.<br/><br/><b>Softened</b> rounds those "
+                    "peaks off smoothly instead. Everything below them is unchanged.",
+-                   true);
++                   true, !original);
+     if (cfg_.port && cfg_.port->music_folder)
+         s += section("Music") +
+              row_radio("music", "Music",
+                        {{"off", "Off"}, {"original", "Original"}, {"new", cfg_.port->music_name}},
+-                       draft_.get("music", "new"),
++                       original ? "original" : draft_.get("music", "new"),
+                        "<b>Off</b> plays no music at all; the sound effects stay as they are.<br/><br/>"
+                        "<b>Original</b> plays the tracks on the disc.<br/><br/><b>" +
+                            esc(cfg_.port->music_name) +
+                            "</b> plays them newly arranged.<br/><br/>Changing between the two "
+                            "starts the current piece again.",
+-                       true) +
++                       true, !original) +
+              row_slider("music_volume", "Music volume",
+                         std::clamp(draft_.get_int("music_volume", 100), 0, 100),
+                         "The level of the music alone.", true);
+     if (cfg_.port && cfg_.port->effects_stream)
+         s += section("Effects") +
+              row_radio("effects", "Sound effects", {{"original", "Original"}, {"soft", "Soft"}},
+-                       draft_.get("effects", "soft"),
++                       original ? "original" : draft_.get("effects", "soft"),
+                        "<b>Soft</b> plays the effects quieter, rounder and without sharp peaks. Films "
+                        "keep their sound.",
+-                       true) +
++                       true, !original) +
+              row_slider("effects_volume", "Effects volume",
+                         std::clamp(draft_.get_int("effects_volume", 100), 0, 100),
+                         "The level of the sound effects alone.", true);
+@@ -1863,6 +1914,12 @@ bool MenuUi::script_event(const std::string& k, SDL_Event& e) {
+         e.gbutton.down = true;
+         return true;
+     }
++    if (k == "mouse") {  // a click in the window's corner, as a trackpad set up as a mouse sends it
++        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
++        e.button.button = SDL_BUTTON_LEFT;
++        e.button.down = true;
++        return true;
++    }
+     const SDL_Keycode code = k == "up"      ? SDLK_UP
+                              : k == "down"  ? SDLK_DOWN
+                              : k == "left"  ? SDLK_LEFT
+diff --git a/src/frontend/menu_ui.h b/src/frontend/menu_ui.h
+index 25e7a18..f39f089 100644
+--- a/src/frontend/menu_ui.h
++++ b/src/frontend/menu_ui.h
+@@ -126,14 +126,15 @@ private:
+                           const std::vector<Choice>& choices, const std::string& current,
+                           const std::string& help, bool live, bool enabled = true);
+     std::string row_onoff(const std::string& key, const std::string& name, bool on,
+-                          const std::string& help, bool live);
++                          const std::string& help, bool live, bool enabled = true);
+     std::string row_toggle(const std::string& key, const std::string& name, bool on,
+-                           const std::string& help, bool live);
++                           const std::string& help, bool live, bool enabled = true);
+     std::string row_slider(const std::string& key, const std::string& name, int percent,
+                            const std::string& help, bool live);
+     std::string row_button(const std::string& id, const std::string& act, const std::string& name,
+                            const std::string& button, const std::string& help,
+                            bool enabled = true);
++    bool plays_original() const;  // "Play all original", as the menu shows it now
+     std::string name_html(const std::string& key, const std::string& name, bool live) const;
+     void describe(Rml::Element* e);
+     float draft_aspect() const;
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index 8c7d9b4..cddc0bb 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -9,6 +9,8 @@
+ // only queues events, picks up the latest finished image, and runs what the menu asks of the
+ // game (Apply, Quit, the binding screen) at its next vblank or present, where the game expects
+ // such calls. The two share a small mutex for that hand-over and nothing else.
++#include <cstdlib>
++#include <fstream>
+ #include <RmlUi/Core.h>
+ #include <SDL3/SDL.h>
+ 
+@@ -593,6 +595,9 @@ struct Overlay::Impl {
+         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+             e.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+             e.gbutton.down = false;
++        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
++            e.type = SDL_EVENT_MOUSE_BUTTON_UP;
++            e.button.down = false;
+         } else {
+             e.type = SDL_EVENT_KEY_UP;
+             e.key.down = false;
+@@ -743,13 +748,33 @@ struct Overlay::Impl {
+     }
+ };
+ 
++namespace {
++// Steam sets SteamDeck=1 for what it starts; from a terminal the machine's own name tells.
++bool on_steam_deck() {
++    static const bool deck = [] {
++        if (const char* v = std::getenv("SteamDeck"))
++            return *v == '1';
++        std::ifstream f("/sys/devices/virtual/dmi/id/product_name");
++        std::string name;
++        std::getline(f, name);
++        return name == "Jupiter" || name == "Galileo";
++    }();
++    return deck;
++}
++}  // namespace
++
++// F3, or a pad's right stick pushed in. The Steam Deck's right trackpad counts as well: depending on
++// the controller layout chosen in Steam, pressing it arrives as the stick or as a mouse click, which
++// the game has no other use for. (A finger on the screen is not the pad.)
+ bool is_original_view_button(const void* sdl_event) {
+     if (!sdl_event)
+         return false;
+     const auto& ev = *static_cast<const SDL_Event*>(sdl_event);
+     return (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_F3 && !ev.key.repeat) ||
+            (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+-            ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK);
++            ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) ||
++           (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT &&
++            ev.button.which != SDL_TOUCH_MOUSEID && on_steam_deck());
+ }
+ 
+ Overlay::Overlay(const OverlayContext& ctx) : impl_(new Impl(ctx)) {}
+-- 
+2.54.0 (Apple Git-157)
+

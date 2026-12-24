@@ -1,0 +1,85 @@
+From cd5bb8a4864844609fa918d2482c9ced54d3c32e Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:11:10 +0100
+Subject: [PATCH 01/21] fix(translator): write a delay slot that is a block
+ only once
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                |  1 +
+ engine/translator/src/emit/emit.cpp   |  9 +++++++--
+ engine/translator/tests/test_emit.cpp | 22 ++++++++++++++++++++++
+ 3 files changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 4e65758..42e186d 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -101,6 +101,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-10-16 | `include/dreamcomp/frontend.h`, `src/frontend/menu_ui.{h,cpp}`, `src/frontend/overlay.cpp`, `src/core.cpp` | Render scale limits per platform: `max_scale` (the menu's Resolution choices, and the setting held to it at start and on Apply) and `default_scale` (no setting yet). `DREAMCOMP_CONSOLE`: 5 and 5; desktop: 8 and 2 as before | On the PS5 above 5x gave corruption or crashes; 5x is its 4K output (2400 lines). Checked on the console: fresh settings render 4267x2400, Resolution lists Original..5x | not offered yet |
+ | 2026-10-16 | `engine/render/include/dream/render/vk/present.h`, `engine/runtime/boot/boot_main.cpp` | `Presenter::forget_views()`, called when the render target is rebuilt (aspect or scale applied in game): the presenter's descriptor sets cached views by handle, and a rebuilt target's view can reuse the destroyed one's handle value, so the set went on sampling freed memory | PS5: a GPU page fault (TCP read of an unmapped page) on the third aspect change in game (Original -> Expanded -> Original). After: five changes on the console without a fault. Desktop drivers did not fault, but the read was undefined there too | PR #7 (2026-10-16) |
+ | 2026-10-16 | `engine/runtime/boot/boot_main.cpp` | `DREAM_NO_MENU=1`: the pad's Back button never opens the controls screen | The PS5 title has fixed settings and no menu | not offered yet |
++| 2026-12-21 | `engine/translator/src/emit/emit.cpp`, `engine/translator/tests/test_emit.cpp` | A delay slot that is already a block of its own is not written again after its owning branch, and the owner's not-taken path goes to the block after the pair | Ms. Pac-Man Maze Madness 0x8c0ba95c: duplicate label, generated code did not compile | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/translator/src/emit/emit.cpp b/engine/translator/src/emit/emit.cpp
+index 5378bfe..8ba3477 100644
+--- a/engine/translator/src/emit/emit.cpp
++++ b/engine/translator/src/emit/emit.cpp
+@@ -289,7 +289,12 @@ public:
+             if (!ends_in_transfer_.at(start) || is_conditional_branch(last_op(start))) {
+                 auto next = std::next(it);
+                 if (next == blocks_.end() || *next != stop) {
+-                    if (known_.count(normalise(stop))) {
++                    if (blocks_.count(stop)) {
++                        // The block written next is this branch's delay slot, which discovery
++                        // reached first as a branch target and made a block of its own.
++                        // The not-taken path continues after the pair.
++                        out << "    goto " << label(stop) << ";\n";
++                    } else if (known_.count(normalise(stop))) {
+                         // Discovery trimmed this function at another entry (a pointer seed
+                         // landing one instruction into a prologue, or shared code): control
+                         // continues in that function, so tail-call it.
+@@ -1065,7 +1070,7 @@ private:
+                 break;
+         }
+         out << "    }\n";
+-        if (slot_labels_.count(pc + 2)) {
++        if (slot_labels_.count(pc + 2) && !blocks_.count(pc + 2)) {
+             // Another branch targets this slot: entering here executes the slot instruction as an
+             // ordinary instruction and falls through to pc+4. The not-taken path of the owning
+             // branch skips this copy.
+diff --git a/engine/translator/tests/test_emit.cpp b/engine/translator/tests/test_emit.cpp
+index 02a09e7..42ab52b 100644
+--- a/engine/translator/tests/test_emit.cpp
++++ b/engine/translator/tests/test_emit.cpp
+@@ -27,3 +27,25 @@ TEST_CASE("emit: the entry poll records resume_pc on a resumed entry") {
+           std::string::npos);
+     CHECK(r.source.find("c.pc = 0x8c010000u; deliver_irq(c, m);") == std::string::npos);
+ }
++
++// A branch target that is another branch's delay slot, decoded before the branch that owns it, is
++// a block of its own. It used to be written a second time after the owning branch (a duplicate
++// label), and the owner's not-taken path left the function instead of continuing after the pair
++// (Ms. Pac-Man Maze Madness, 0x8c0ba95c).
++TEST_CASE("emit: a delay slot that is already a block is written once") {
++    Image image;
++    image.base = 0x8C010000u;
++    // 00 bf 06 ; 02 bra 08 ; 04 nop ; 06 bf/s 0e ; 08 add #1,r0 ; 0a bra 0e ; 0c nop ; 0e rts ; nop
++    image.bytes = {0x01, 0x8B, 0x01, 0xA0, 0x09, 0x00, 0x02, 0x8F, 0x01,
++                   0x70, 0x00, 0xA0, 0x09, 0x00, 0x0B, 0x00, 0x09, 0x00};
++    FunctionSpec f;
++    f.entry = 0x8C010000u;
++    f.end = 0x8C010012u;
++    const auto r = emit_unit(image, {f}, EmitOptions{});
++    const std::string label = "\nL_8c010008:\n";
++    const auto first = r.source.find(label);
++    REQUIRE(first != std::string::npos);
++    CHECK(r.source.find(label, first + 1) == std::string::npos);
++    CHECK(r.source.find("falls off the end") == std::string::npos);
++    CHECK(r.source.find("goto L_8c01000a;") != std::string::npos);
++}
+-- 
+2.54.0 (Apple Git-157)
+

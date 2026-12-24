@@ -1,0 +1,140 @@
+From e864931279d32e6b9aa082f198f10d62086bb307 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:13:47 +0100
+Subject: [PATCH 16/21] fix(gdrom): a seek moves replacement music along
+
+After a seek the FLAC file went on from its old place. It now goes to the
+same position, past its end into the loop; outside its track the disc plays.
+
+The menu no longer logs "settings saved" when writing the file failed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |  1 +
+ .../include/dream/runtime/gdrom/cdda.h        |  2 ++
+ engine/runtime/src/gdrom/cdda.cpp             |  4 +++
+ engine/runtime/src/gdrom/track_file.cpp       |  8 ++++++
+ engine/runtime/tests/test_cdda.cpp            | 25 +++++++++++++++++++
+ src/frontend/menu_ui.cpp                      |  7 ++++--
+ 6 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 5881d7e..c9f65a1 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -109,6 +109,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/render/include/dream/render/translucent_order.h`, `engine/render/src/translucent_order.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/tests/test_translucent_order.cpp` | Autosorted translucent triangles that overlap on screen are compared where they overlap and drawn in that order (topological; the mean-1/w order decides the rest, rings, and frames with more than 20,000 pairs). `DREAM_NO_PAIR_SORT=1` turns it off | Ms. Pac-Man Maze Madness: trampolines and dot shadows on translucent planks were cut off along the plank triangles' diagonals. 400 triangles: 0.4 ms on an M1 | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}` | `PresentOptions::scanlines` (0..1): dark gaps every whole number of output rows, about 240 lines; not on the overlay layer, not in screenshots | dreamcomp setting `scanlines` = off/light/medium/strong, Graphics menu, live | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/src/vk/look.cpp`, `engine/render/shaders/look*`, `engine/render/src/vk/{offscreen,renderer,texture_cache}.cpp`, `engine/render/tests/test_look.cpp` | The toy look: the world is drawn without its 2D layer, then lit again from its depth (contact shadows, plastic highlights, rounded edges), blurred away from the focus distance and graded; the 2D layer is drawn sharp on top. Textures of the world's opaque polygons lose their grain when decoded | dreamcomp setting `look` = original/miniature/toy, for ports with `PortInfo::look`; frames without a 3D world are untouched | not offered yet |
++| 2026-12-22 | `engine/runtime/src/gdrom/track_file.cpp`, `engine/runtime/src/gdrom/cdda.cpp`, `engine/runtime/include/dream/runtime/gdrom/cdda.h`, `engine/runtime/tests/test_cdda.cpp` | A CD seek moves a replacement FLAC file along (past its end into the loop); outside its track the disc plays | Found in review: after a seek the file went on from its old place. Unit test; not known whether a title does this | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/runtime/include/dream/runtime/gdrom/cdda.h b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+index 0a717c3..036ccec 100644
+--- a/engine/runtime/include/dream/runtime/gdrom/cdda.h
++++ b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+@@ -24,6 +24,8 @@ public:
+     bool open(const std::filesystem::path& file);
+     bool next(std::int16_t& left, std::int16_t& right);  // false at the end
+     bool rewind();                                       // to the loop start
++    // To a sample position; one past the end lands where the loop would have it.
++    bool seek(std::uint64_t sample);
+ 
+ private:
+     struct Impl;
+diff --git a/engine/runtime/src/gdrom/cdda.cpp b/engine/runtime/src/gdrom/cdda.cpp
+index 020b25b..f78602d 100644
+--- a/engine/runtime/src/gdrom/cdda.cpp
++++ b/engine/runtime/src/gdrom/cdda.cpp
+@@ -106,6 +106,10 @@ void CdAudio::seek_fad(std::uint32_t fad) noexcept {
+     frame_ = 0;
+     current_ = nullptr;
+     status_ = Status::Paused;
++    // A replacement goes along; outside its track the disc plays.
++    if (file_ && (lba_ < start_ || lba_ >= end_ ||
++                  !file_->seek(static_cast<std::uint64_t>(lba_ - start_) * kSamplesPerSector)))
++        file_.reset();
+ }
+ 
+ void CdAudio::interrupted_by_read() noexcept {
+diff --git a/engine/runtime/src/gdrom/track_file.cpp b/engine/runtime/src/gdrom/track_file.cpp
+index 4271bf7..d105fb9 100644
+--- a/engine/runtime/src/gdrom/track_file.cpp
++++ b/engine/runtime/src/gdrom/track_file.cpp
+@@ -97,6 +97,14 @@ bool TrackFile::next(std::int16_t& left, std::int16_t& right) {
+     return true;
+ }
+ 
++bool TrackFile::seek(std::uint64_t sample) {
++    const std::uint64_t total = p_->flac->totalPCMFrameCount;
++    if (total && sample >= total)
++        sample = p_->loop + (sample - p_->loop) % (total - p_->loop);
++    p_->at = p_->count = 0;
++    return drflac_seek_to_pcm_frame(p_->flac, sample) == DRFLAC_TRUE;
++}
++
+ bool TrackFile::rewind() {
+     p_->at = p_->count = 0;
+     return drflac_seek_to_pcm_frame(p_->flac, p_->loop) == DRFLAC_TRUE;
+diff --git a/engine/runtime/tests/test_cdda.cpp b/engine/runtime/tests/test_cdda.cpp
+index d2a37b2..55d1e44 100644
+--- a/engine/runtime/tests/test_cdda.cpp
++++ b/engine/runtime/tests/test_cdda.cpp
+@@ -300,6 +300,31 @@ TEST_CASE("cdda: a FLAC file replaces a whole track, loops and can be switched o
+     CHECK(cd.playing());
+     skip(1);
+     CHECK(cd.status() == CdAudio::Status::Finished);
++    // A seek takes the file along: to its start, to a later sector, and past its end into the loop.
++    REQUIRE(cd.play_tracks(2, 2, CdAudio::kEndless));
++    skip(4096 + 10);
++    CHECK(l == 101);
++    cd.seek_track(2);
++    CHECK(cd.status() == CdAudio::Status::Paused);
++    cd.release();
++    skip(1);
++    CHECK(l == 100);
++    cd.seek_fad(kAudioLba + 150 + 7);  // sample 4116
++    cd.release();
++    skip(1);
++    CHECK(l == 101);
++    write(1, 0);
++    REQUIRE(cd.play_tracks(2, 2, CdAudio::kEndless));
++    cd.seek_fad(kAudioLba + 150 + 7);
++    cd.release();
++    skip(1);
++    CHECK(l == 100);
++    // Outside the track: the disc's own sectors.
++    cd.seek_fad(kAudioLba + 150 - 1);
++    cd.release();
++    skip(1);
++    CHECK(l == 0);
++    CHECK(cd.position_lba() == kAudioLba - 1);
+     // No file for it, or only part of the track asked for: the disc.
+     std::filesystem::remove(dir / "track02.flac");
+     cd.replaced = 0;
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index a29e173..40e72e3 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -1321,12 +1321,15 @@ void MenuUi::apply() {
+     apply_at_ = 0;
+     if (!draft_.any_pending())
+         return;
+-    if (!draft_.apply()) {
++    const std::string file = u8(cfg_.settings->file());
++    if (draft_.apply()) {
++        std::printf("menu: settings saved to %s\n", file.c_str());
++    } else {
++        std::fprintf(stderr, "menu: could not write %s\n", file.c_str());
+         toast_ = "Could not write the settings file";
+         toast_until_ = SDL_GetTicks() + 4000;
+         dirty_ = true;
+     }
+-    std::printf("menu: settings saved to %s\n", u8(cfg_.settings->file()).c_str());
+     if (host_.applied)
+         host_.applied();
+ }
+-- 
+2.54.0 (Apple Git-157)
+

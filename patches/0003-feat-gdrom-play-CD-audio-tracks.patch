@@ -1,0 +1,719 @@
+From 97af522d1da79781a8de768f3538e32469b89929 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:17:52 +0100
+Subject: [PATCH 03/21] feat(gdrom): play CD audio tracks
+
+PLAY, PLAY2, PAUSE, RELEASE, SEEK, STOP and GETSCD drive a transport clocked by the AICA's output samples; the mixer feeds it to the DSP inputs and through output volumes 16 and 17.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ engine/runtime/CMakeLists.txt                 |   1 +
+ engine/runtime/boot/boot_main.cpp             |   6 +
+ .../include/dream/runtime/aica/mixer.h        |   6 +
+ .../include/dream/runtime/gdrom/cdda.h        |  74 +++++++
+ .../runtime/include/dream/runtime/hle/bios.h  |   8 +-
+ engine/runtime/src/aica/mixer.cpp             |  13 +-
+ engine/runtime/src/gdrom/cdda.cpp             | 163 ++++++++++++++
+ engine/runtime/src/hle/bios.cpp               |  62 ++++--
+ engine/runtime/tests/CMakeLists.txt           |   1 +
+ engine/runtime/tests/test_cdda.cpp            | 199 ++++++++++++++++++
+ 10 files changed, 516 insertions(+), 17 deletions(-)
+ create mode 100644 engine/runtime/include/dream/runtime/gdrom/cdda.h
+ create mode 100644 engine/runtime/src/gdrom/cdda.cpp
+ create mode 100644 engine/runtime/tests/test_cdda.cpp
+
+diff --git a/engine/runtime/CMakeLists.txt b/engine/runtime/CMakeLists.txt
+index f5c2c39..9a9b763 100644
+--- a/engine/runtime/CMakeLists.txt
++++ b/engine/runtime/CMakeLists.txt
+@@ -16,6 +16,7 @@ add_library(dream_runtime STATIC
+   src/pvr/spg.cpp
+   src/pvr/core.cpp
+   src/system.cpp
++  src/gdrom/cdda.cpp
+   src/gdrom/disc.cpp
+   src/gdrom/mod_disc.cpp
+   src/hle/flash.cpp
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index b41c11b..4cd7db0 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -1246,6 +1246,11 @@ std::string report_text(dream::System& sys, dream::hle::Bios& bios, const dream:
+     std::snprintf(buf, sizeof buf, "\nGD-ROM sectors read: %llu\n",
+                   static_cast<unsigned long long>(bios.sectors_read));
+     s += buf;
++    std::snprintf(buf, sizeof buf, "CD audio: %llu plays, %llu sectors heard, %llu not readable\n",
++                  static_cast<unsigned long long>(bios.cd_audio.plays),
++                  static_cast<unsigned long long>(bios.cd_audio.sectors),
++                  static_cast<unsigned long long>(bios.cd_audio.missed_sectors));
++    s += buf;
+     std::snprintf(
+         buf, sizeof buf,
+         "PVR: %llu TA chunks, %llu list inits, %llu renders (%llu done), %llu frame swaps, "
+@@ -2724,6 +2729,7 @@ int main(int argc, char** argv) {
+     // AICA control block with the ARM7 that runs the title's sound driver from sound RAM
+     // (WP2.5; no sound generation yet).
+     dream::aica::Aica aica(sys.sched, sys.holly, sys.memory);
++    aica.mixer.cdda = &bios.cd_audio;
+     aica.mixer.soft_clip = &soft_clip;
+     sys.memory.map_mmio(dream::aica::Aica::kRegBase, dream::aica::Aica::kRegEnd, &aica);
+     // ARM7 program-counter histogram sampled once per 44.1 kHz tick (where the driver spends its
+diff --git a/engine/runtime/include/dream/runtime/aica/mixer.h b/engine/runtime/include/dream/runtime/aica/mixer.h
+index 41f0aff..e600849 100644
+--- a/engine/runtime/include/dream/runtime/aica/mixer.h
++++ b/engine/runtime/include/dream/runtime/aica/mixer.h
+@@ -14,6 +14,10 @@
+ #include <cstdint>
+ #include <functional>
+ 
++namespace dream::gdrom {
++class CdAudio;
++}
++
+ namespace dream::aica {
+ 
+ class Mixer {
+@@ -46,6 +50,8 @@ public:
+     // 16-bit clamp, peaks above -2.5 dBFS are rounded off smoothly, so a loud mix that clips
+     // (crackles) on the console sounds clean. Read every sample; owned by the launcher.
+     const bool* soft_clip = nullptr;
++    // CD audio on the two external inputs (dreamcomp); silence when unset. Not owned.
++    gdrom::CdAudio* cdda = nullptr;
+     unsigned active_channels() const noexcept;
+     bool dsp_running() const noexcept { return !dsp_.stopped; }
+ 
+diff --git a/engine/runtime/include/dream/runtime/gdrom/cdda.h b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+new file mode 100644
+index 0000000..af550e2
+--- /dev/null
++++ b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+@@ -0,0 +1,74 @@
++// CD audio (dreamcomp): the drive's Red Book playback, as the GD-ROM syscalls control it and the
++// AICA hears it on its two external inputs. The mixer asks for one stereo sample per output sample
++// (44.1 kHz of guest time), and that is also the transport's clock: 588 samples are one sector,
++// 75 sectors a second. So position, end of track and repeat follow the guest, not the host, and a
++// run is reproducible. Audio is read a few sectors ahead into a buffer of its own, because a CHD
++// caches a single hunk that the game's data reads would otherwise keep replacing.
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++#include "dream/runtime/gdrom/disc.h"
++
++namespace dream::gdrom {
++
++class CdAudio {
++public:
++    static constexpr std::uint32_t kSamplesPerSector = 588;
++    // Repeat counts of 15 and up play for ever.
++    static constexpr std::uint32_t kEndless = 15;
++
++    // Values are the audio status byte of the subcode reply.
++    enum class Status : std::uint8_t {
++        Playing = 0x11,
++        Paused = 0x12,
++        Finished = 0x13,
++        None = 0x15,
++    };
++
++    void attach(Disc* disc) noexcept;
++
++    // Tracks first..last inclusive. False (and silence) when either is missing or is data.
++    bool play_tracks(unsigned first, unsigned last, std::uint32_t repeat);
++    // Frame addresses, `end_fad` exclusive.
++    bool play_fads(std::uint32_t start_fad, std::uint32_t end_fad, std::uint32_t repeat);
++    void pause() noexcept;
++    void release() noexcept;  // resume after pause()
++    void stop() noexcept;
++    void seek_track(unsigned track) noexcept;    // to the track's start, paused there
++    void seek_fad(std::uint32_t fad) noexcept;   // to a frame address, paused there
++    // The pickup has gone to read data: playback ends where it is.
++    void interrupted_by_read() noexcept;
++
++    // One output sample. Silence unless playing.
++    void sample(std::int16_t& left, std::int16_t& right);
++
++    Status status() const noexcept { return status_; }
++    bool playing() const noexcept { return status_ == Status::Playing; }
++    std::uint32_t position_lba() const noexcept { return lba_; }
++    std::uint32_t repeats_left() const noexcept { return repeat_; }
++
++    // Subcode reply (GETSCD): format 1 is the 14-byte Q channel, format 0 the 100-byte raw block,
++    // whose channel data is not kept on the images and reads as zero. Returns the reply's length.
++    unsigned subcode(unsigned format, std::uint8_t out[100]) const;
++
++    std::uint64_t plays = 0, sectors = 0, missed_sectors = 0;
++
++private:
++    static constexpr std::uint32_t kReadAhead = 8;
++
++    bool start(std::uint32_t lba, std::uint32_t end, std::uint32_t repeat);
++    const std::uint8_t* sector(std::uint32_t lba);
++
++    Disc* disc_ = nullptr;
++    Status status_ = Status::None;
++    std::uint32_t start_ = 0, end_ = 0;  // LBA, end exclusive
++    std::uint32_t lba_ = 0, frame_ = 0;  // position: sector, and sample within it
++    std::uint32_t repeat_ = 0;
++    const std::uint8_t* current_ = nullptr;
++    std::array<std::uint8_t, kReadAhead * 2352> buffer_{};
++    std::uint32_t buffer_lba_ = 0, buffer_count_ = 0;
++};
++
++}  // namespace dream::gdrom
+diff --git a/engine/runtime/include/dream/runtime/hle/bios.h b/engine/runtime/include/dream/runtime/hle/bios.h
+index 54cda8e..bf09d19 100644
+--- a/engine/runtime/include/dream/runtime/hle/bios.h
++++ b/engine/runtime/include/dream/runtime/hle/bios.h
+@@ -9,6 +9,7 @@
+ #include <map>
+ #include <string>
+ 
++#include "dream/runtime/gdrom/cdda.h"
+ #include "dream/runtime/gdrom/disc.h"
+ #include "dream/runtime/hle/flash.h"
+ #include "dream/runtime/system.h"
+@@ -38,7 +39,12 @@ public:
+     explicit Bios(System& sys);
+     ~Bios();
+ 
+-    void attach_disc(gdrom::Disc* disc) noexcept { disc_ = disc; }
++    void attach_disc(gdrom::Disc* disc) noexcept {
++        disc_ = disc;
++        cd_audio.attach(disc);
++    }
++    // The drive's CD audio (dreamcomp). The launcher points the AICA mixer's `cdda` at it.
++    gdrom::CdAudio cd_audio;
+     // The console's own locale, used when a flash has to be synthesised. Call before setup_boot(),
+     // which installs. Defaults to English/USA/NTSC: the region belongs to the console rather than
+     // the disc, but a disc is the only evidence available here of which console it was sold for,
+diff --git a/engine/runtime/src/aica/mixer.cpp b/engine/runtime/src/aica/mixer.cpp
+index 5718bf5..16e520e 100644
+--- a/engine/runtime/src/aica/mixer.cpp
++++ b/engine/runtime/src/aica/mixer.cpp
+@@ -2,6 +2,7 @@
+ // closely (GPL-2.0, ADR 1) so behaviour can be compared line by line; the differences are the
+ // fixed tables (mixer_tables.inc), no CDDA/MIDI/VMU-beep inputs, and members instead of globals.
+ #include "dream/runtime/aica/mixer.h"
++#include "dream/runtime/gdrom/cdda.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -1152,14 +1153,22 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
+             chans_[i].step_mix(mixl, mixr);
+     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
+     const DspOutVol* out_vol = reinterpret_cast<const DspOutVol*>(regs_ + 0x2000);
+-    // CDDA (EXTS) is not modelled: silence on both inputs.
+-    dsp->EXTS[0] = dsp->EXTS[1] = 0;
++    // CD audio arrives on the DSP's two external inputs, and goes to the output through the
++    // volume and pan registers after the 16 effect ones.
++    std::int16_t cd[2] = {0, 0};
++    if (cdda)
++        cdda->sample(cd[0], cd[1]);
++    dsp->EXTS[0] = static_cast<u16>(cd[0]);
++    dsp->EXTS[1] = static_cast<u16>(cd[1]);
+     dsp_step();
+     const SampleType dry_l = mixl, dry_r = mixr;
+     if (!dsp_.stopped)
+         for (int i = 0; i < 16; i++)
+             volume_pan(static_cast<s16>(dsp->EFREG[i]), out_vol[i].EFSDL, out_vol[i].EFPAN, mixl,
+                        mixr);
++    if (cd[0] | cd[1])
++        for (int i = 0; i < 2; ++i)
++            volume_pan(cd[i], out_vol[16 + i].EFSDL, out_vol[16 + i].EFPAN, mixl, mixr);
+     if (probe().on(samples - 1))
+         std::fprintf(probe().f, "sample %llu dry %d %d dsp %d %d\n",
+                      static_cast<unsigned long long>(samples - 1), dry_l, dry_r, mixl - dry_l,
+diff --git a/engine/runtime/src/gdrom/cdda.cpp b/engine/runtime/src/gdrom/cdda.cpp
+new file mode 100644
+index 0000000..a99a01f
+--- /dev/null
++++ b/engine/runtime/src/gdrom/cdda.cpp
+@@ -0,0 +1,163 @@
++#include "dream/runtime/gdrom/cdda.h"
++
++#include <cstring>
++
++namespace dream::gdrom {
++
++namespace {
++
++const Track* find_track(const Disc* disc, unsigned number) {
++    if (disc)
++        for (const Track& t : disc->tracks())
++            if (t.number == number)
++                return &t;
++    return nullptr;
++}
++
++}  // namespace
++
++void CdAudio::attach(Disc* disc) noexcept {
++    stop();
++    disc_ = disc;
++    buffer_count_ = 0;
++}
++
++bool CdAudio::start(std::uint32_t lba, std::uint32_t end, std::uint32_t repeat) {
++    start_ = lba_ = lba;
++    end_ = end;
++    frame_ = 0;
++    repeat_ = repeat;
++    current_ = nullptr;
++    status_ = Status::Playing;
++    ++plays;
++    return true;
++}
++
++bool CdAudio::play_tracks(unsigned first, unsigned last, std::uint32_t repeat) {
++    const Track* a = find_track(disc_, first);
++    const Track* b = find_track(disc_, last);
++    if (!a || !b || a->data || b->data || b->end_lba() <= a->lba) {
++        stop();
++        return false;
++    }
++    return start(a->lba, b->end_lba(), repeat);
++}
++
++bool CdAudio::play_fads(std::uint32_t start_fad, std::uint32_t end_fad, std::uint32_t repeat) {
++    if (!disc_ || start_fad < kFadOffset || end_fad <= start_fad) {
++        stop();
++        return false;
++    }
++    const Track* t = disc_->track_for(start_fad - kFadOffset);
++    if (!t || t->data) {
++        stop();
++        return false;
++    }
++    return start(start_fad - kFadOffset, end_fad - kFadOffset, repeat);
++}
++
++void CdAudio::pause() noexcept {
++    if (status_ == Status::Playing)
++        status_ = Status::Paused;
++}
++
++void CdAudio::release() noexcept {
++    if (status_ == Status::Paused && lba_ < end_)
++        status_ = Status::Playing;
++}
++
++void CdAudio::stop() noexcept {
++    status_ = Status::None;
++    current_ = nullptr;
++}
++
++void CdAudio::seek_track(unsigned track) noexcept {
++    if (const Track* t = find_track(disc_, track))
++        seek_fad(t->lba + kFadOffset);
++}
++
++void CdAudio::seek_fad(std::uint32_t fad) noexcept {
++    if (fad < kFadOffset)
++        return;
++    lba_ = fad - kFadOffset;
++    frame_ = 0;
++    current_ = nullptr;
++    status_ = Status::Paused;
++}
++
++void CdAudio::interrupted_by_read() noexcept {
++    if (status_ == Status::Playing)
++        status_ = Status::Finished;
++}
++
++const std::uint8_t* CdAudio::sector(std::uint32_t lba) {
++    if (lba < buffer_lba_ || lba >= buffer_lba_ + buffer_count_) {
++        buffer_lba_ = lba;
++        buffer_count_ = 0;
++        while (buffer_count_ < kReadAhead && lba + buffer_count_ < end_) {
++            std::uint8_t* out = buffer_.data() + buffer_count_ * 2352;
++            const Track* t = disc_ ? disc_->track_for(lba + buffer_count_) : nullptr;
++            // Gaps between tracks are not on the image, and data must never reach the speakers.
++            if (!t || t->data || !disc_->read_raw(lba + buffer_count_, out)) {
++                std::memset(out, 0, 2352);
++                ++missed_sectors;
++            }
++            ++buffer_count_;
++        }
++    }
++    ++sectors;
++    return buffer_.data() + (lba - buffer_lba_) * 2352;
++}
++
++void CdAudio::sample(std::int16_t& left, std::int16_t& right) {
++    left = right = 0;
++    if (status_ != Status::Playing)
++        return;
++    if (!current_)
++        current_ = sector(lba_);
++    const std::uint8_t* s = current_ + frame_ * 4;
++    left = static_cast<std::int16_t>(s[0] | (s[1] << 8));
++    right = static_cast<std::int16_t>(s[2] | (s[3] << 8));
++    if (++frame_ < kSamplesPerSector)
++        return;
++    frame_ = 0;
++    current_ = nullptr;
++    if (++lba_ < end_)
++        return;
++    if (repeat_ == 0) {
++        status_ = Status::Finished;
++        return;
++    }
++    if (repeat_ < kEndless)
++        --repeat_;
++    lba_ = start_;
++}
++
++unsigned CdAudio::subcode(unsigned format, std::uint8_t out[100]) const {
++    std::memset(out, 0, 100);
++    out[1] = static_cast<std::uint8_t>(status_);
++    if (format != 1) {
++        out[3] = 100;
++        return 100;
++    }
++    out[3] = 14;
++    const Track* t = disc_ ? disc_->track_for(lba_) : nullptr;
++    // After the last sector the position is one past the track: report the track that ended.
++    if (!t && disc_ && lba_ > 0)
++        t = disc_->track_for(lba_ - 1);
++    if (t) {
++        const std::uint32_t elapsed = lba_ - t->lba, fad = lba_ + kFadOffset;
++        out[4] = t->data ? 0x41 : 0x01;
++        out[5] = static_cast<std::uint8_t>(t->number);
++        out[6] = 1;
++        out[7] = static_cast<std::uint8_t>(elapsed >> 16);
++        out[8] = static_cast<std::uint8_t>(elapsed >> 8);
++        out[9] = static_cast<std::uint8_t>(elapsed);
++        out[11] = static_cast<std::uint8_t>(fad >> 16);
++        out[12] = static_cast<std::uint8_t>(fad >> 8);
++        out[13] = static_cast<std::uint8_t>(fad);
++    }
++    return 14;
++}
++
++}  // namespace dream::gdrom
+diff --git a/engine/runtime/src/hle/bios.cpp b/engine/runtime/src/hle/bios.cpp
+index 55df238..b86385c 100644
+--- a/engine/runtime/src/hle/bios.cpp
++++ b/engine/runtime/src/hle/bios.cpp
+@@ -325,12 +325,18 @@ void Bios::gd_tick() {
+ void Bios::gd_exec(::dream::Memory& m) {
+     switch (gd_.command) {
+         case CMD_INIT:
++            cd_audio.stop();
+             gd_.callback = 0;
+             gd_.read_remaining = 0;
+             gd_.status = GDC_COMPLETE;
+             break;
+         case CMD_DMAREAD:
+         case CMD_PIOREAD:
++            // One pickup: reading data ends CD audio, as on the drive.
++            if (cd_audio.playing()) {
++                cd_audio.interrupted_by_read();
++                ++counts["gdrom.cdda_cut_by_read"];
++            }
+             if (gd_.read_remaining == 0 && gd_.read_total == 0)
+                 gd_start_read();
+             return;          // completes from the scheduler
+@@ -392,26 +398,54 @@ void Bios::gd_exec(::dream::Memory& m) {
+             gd_.status = GDC_COMPLETE;
+             break;
+         }
+-        case CMD_GETSCD: {  // subcode: params format, size, dest; report "no audio" cleanly
++        case CMD_GETSCD: {  // subcode: params format, size, dest
+             const std::uint32_t dest = gd_.params[2],
+                                 size = std::min<std::uint32_t>(gd_.params[1], 100);
+-            for (std::uint32_t i = 0; i < size; ++i) m.write8(dest + i, 0);
+-            if (size >= 2) {
+-                m.write8(dest, 0);  // format
+-                m.write8(dest + 1, DRV_PAUSE);
+-            }
++            std::uint8_t reply[100];
++            cd_audio.subcode(gd_.params[0], reply);
++            for (std::uint32_t i = 0; i < size; ++i) m.write8(dest + i, reply[i]);
+             gd_.result[2] = size;
+             gd_.status = GDC_COMPLETE;
+             break;
+         }
+-        case CMD_PLAY:
+-        case CMD_PLAY2:
++        case CMD_PLAY:   // params: first track, last track, repeats
++        case CMD_PLAY2:  // params: start FAD, end FAD, repeats
++        {
++            ++counts["gdrom.cdda"];
++            const bool ok = gd_.command == CMD_PLAY
++                                ? cd_audio.play_tracks(gd_.params[0], gd_.params[1], gd_.params[2])
++                                : cd_audio.play_fads(gd_.params[0] & 0xFFFFFFu,
++                                                     gd_.params[1] & 0xFFFFFFu, gd_.params[2]);
++            if (!ok)
++                ++counts["gdrom.cdda_refused"];
++            gd_.status = GDC_COMPLETE;
++            break;
++        }
+         case CMD_PAUSE:
++            ++counts["gdrom.cdda"];
++            cd_audio.pause();
++            gd_.status = GDC_COMPLETE;
++            break;
+         case CMD_RELEASE:
+-        case CMD_SEEK:
++            ++counts["gdrom.cdda"];
++            cd_audio.release();
++            gd_.status = GDC_COMPLETE;
++            break;
++        case CMD_SEEK:  // params: track number or FAD (which starts at 150)
++            ++counts["gdrom.cdda"];
++            if (gd_.params[0] < 100)
++                cd_audio.seek_track(gd_.params[0]);
++            else
++                cd_audio.seek_fad(gd_.params[0] & 0xFFFFFFu);
++            gd_.status = GDC_COMPLETE;
++            break;
+         case CMD_STOP:
++            ++counts["gdrom.cdda"];
++            cd_audio.stop();
++            gd_.status = GDC_COMPLETE;
++            break;
+         case CMD_SCAN:
+-            ++counts["gdrom.cdda"];  // CD audio is not modelled (Crazy Taxi streams ADX from data)
++            ++counts["gdrom.cdda"];  // fast forward: accepted, not modelled
+             gd_.status = GDC_COMPLETE;
+             break;
+         default:
+@@ -519,10 +553,10 @@ void Bios::sys_gdrom(sh4::Ctx& c, ::dream::Memory& m) {
+         case FN_GET_DRV_STAT:  // r4 -> {status, disc type}
+             if (sys_.sched.now() < c.cycles)
+                 sys_.sched.advance_to(c.cycles);
+-            // PAUSE whenever a disc is present: BUSY describes the drive mechanism, not a queued
+-            // syscall command, and PLAY is CD audio, which is not modelled (Flycast's HLE agrees;
+-            // Crazy Taxi behaves the same under either reading, measured 2026-09-12).
+-            m.write32(c.r[4], disc_ ? DRV_PAUSE : DRV_NODISC);
++            // PLAY while CD audio runs, otherwise PAUSE whenever a disc is present: BUSY describes
++            // the drive mechanism, not a queued syscall command (Flycast's HLE agrees; Crazy Taxi
++            // behaves the same under either reading, measured 2026-09-12).
++            m.write32(c.r[4], !disc_ ? DRV_NODISC : cd_audio.playing() ? DRV_PLAY : DRV_PAUSE);
+             m.write32(c.r[4] + 4, disc_ ? static_cast<std::uint32_t>(disc_->type()) : 0);
+             c.r[0] = GDC_OK;
+             break;
+diff --git a/engine/runtime/tests/CMakeLists.txt b/engine/runtime/tests/CMakeLists.txt
+index 8977058..33dbd76 100644
+--- a/engine/runtime/tests/CMakeLists.txt
++++ b/engine/runtime/tests/CMakeLists.txt
+@@ -12,6 +12,7 @@ add_executable(dream_runtime_tests
+   test_pvr.cpp
+   test_arm7.cpp
+   test_mixer.cpp
++  test_cdda.cpp
+   test_g2dma.cpp
+   test_sysblock.cpp
+   test_rtc.cpp
+diff --git a/engine/runtime/tests/test_cdda.cpp b/engine/runtime/tests/test_cdda.cpp
+new file mode 100644
+index 0000000..09f2405
+--- /dev/null
++++ b/engine/runtime/tests/test_cdda.cpp
+@@ -0,0 +1,199 @@
++// CD audio (dreamcomp): the transport's clock, end, repeat and pause, the GD-ROM syscalls that
++// drive it, and the AICA's external inputs. The disc is synthetic: every audio sample carries its
++// sector in the left channel and its place in the sector in the right one.
++#include <cstdint>
++#include <cstring>
++
++#include "dream/runtime/aica/aica.h"
++#include "dream/runtime/gdrom/cdda.h"
++#include "dream/runtime/hle/bios.h"
++#include "dream/runtime/system.h"
++
++#include "doctest.h"
++
++using dream::gdrom::CdAudio;
++
++namespace {
++
++constexpr std::uint32_t kAudioLba = 1000, kAudioSectors = 10;
++
++struct FakeDisc final : dream::gdrom::Disc {
++    unsigned reads = 0;
++    FakeDisc() {
++        tracks_ = {{1, 0, 100, 2352, true},
++                   {2, kAudioLba, kAudioSectors, 2352, false},
++                   {3, kAudioLba + kAudioSectors, 5, 2352, false}};
++    }
++    bool read_raw(std::uint32_t lba, std::uint8_t* out) override {
++        ++reads;
++        if (!track_for(lba))
++            return false;
++        for (std::uint32_t i = 0; i < 588; ++i) {
++            const std::uint16_t l = static_cast<std::uint16_t>(lba), r = static_cast<std::uint16_t>(i);
++            std::memcpy(out + i * 4, &l, 2);
++            std::memcpy(out + i * 4 + 2, &r, 2);
++        }
++        return true;
++    }
++};
++
++void skip(CdAudio& cd, std::uint32_t samples) {
++    std::int16_t l, r;
++    while (samples--) cd.sample(l, r);
++}
++
++}  // namespace
++
++TEST_CASE("cdda: a track plays sample by sample, once, and then reports that it finished") {
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    CHECK(cd.status() == CdAudio::Status::None);
++    REQUIRE(cd.play_tracks(2, 2, 0));
++    std::int16_t l = 0, r = 0;
++    bool same = true;
++    for (std::uint32_t i = 0; i < kAudioSectors * 588; ++i) {
++        cd.sample(l, r);
++        same &= l == static_cast<int>(kAudioLba + i / 588) && r == static_cast<int>(i % 588);
++    }
++    CHECK(same);
++    CHECK(cd.status() == CdAudio::Status::Finished);
++    cd.sample(l, r);
++    CHECK(l == 0);
++    CHECK(r == 0);
++    CHECK(disc.reads == kAudioSectors);  // each sector once
++}
++
++TEST_CASE("cdda: repeat counts down, and 15 repeats for ever") {
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    cd.play_tracks(2, 2, 1);
++    skip(cd, kAudioSectors * 588);
++    CHECK(cd.playing());
++    CHECK(cd.position_lba() == kAudioLba);
++    skip(cd, kAudioSectors * 588);
++    CHECK(cd.status() == CdAudio::Status::Finished);
++    for (std::uint32_t endless : {15u, 0xFFFFFFFFu}) {
++        cd.play_tracks(2, 2, endless);
++        skip(cd, kAudioSectors * 588 * 20);
++        CHECK(cd.playing());
++        CHECK(cd.repeats_left() == endless);
++    }
++}
++
++TEST_CASE("cdda: pause holds the position, release continues there, stop forgets it") {
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    cd.play_tracks(2, 3, 0);
++    skip(cd, 588 * 3 + 7);
++    cd.pause();
++    std::int16_t l = 1, r = 1;
++    cd.sample(l, r);
++    CHECK(l == 0);
++    CHECK(cd.status() == CdAudio::Status::Paused);
++    cd.release();
++    cd.sample(l, r);
++    CHECK(l == static_cast<int>(kAudioLba + 3));
++    CHECK(r == 7);
++    cd.stop();
++    cd.release();
++    CHECK(cd.status() == CdAudio::Status::None);
++}
++
++TEST_CASE("cdda: data tracks, missing tracks and empty ranges are refused") {
++    FakeDisc disc;
++    CdAudio cd;
++    CHECK_FALSE(cd.play_tracks(2, 2, 0));  // no disc
++    cd.attach(&disc);
++    CHECK_FALSE(cd.play_tracks(1, 1, 0));
++    CHECK_FALSE(cd.play_tracks(9, 9, 0));
++    CHECK_FALSE(cd.play_fads(0, 10, 0));
++    CHECK_FALSE(cd.play_fads(kAudioLba + 150, kAudioLba + 150, 0));
++    CHECK(cd.play_fads(kAudioLba + 150, kAudioLba + 152, 0));
++    skip(cd, 588 * 2);
++    CHECK(cd.status() == CdAudio::Status::Finished);
++}
++
++TEST_CASE("cdda: the Q channel gives status, track, elapsed and absolute position") {
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    cd.play_tracks(2, 2, 0);
++    skip(cd, 588 * 4);
++    std::uint8_t q[100];
++    CHECK(cd.subcode(1, q) == 14);
++    CHECK(q[1] == 0x11);
++    CHECK(q[3] == 14);
++    CHECK(q[5] == 2);
++    CHECK(q[9] == 4);
++    CHECK(((q[11] << 16) | (q[12] << 8) | q[13]) == static_cast<int>(kAudioLba + 4 + 150));
++}
++
++TEST_CASE("cdda: the GD-ROM syscalls start, pause and report it, and a data read ends it") {
++    FakeDisc disc;
++    dream::System sys;
++    dream::hle::Bios bios(sys);
++    bios.attach_disc(&disc);
++    bios.install();
++    auto& c = sys.ctx;
++    auto& m = sys.memory;
++    auto call = [&](std::uint32_t fn, std::uint32_t r4, std::uint32_t r5) {
++        c.r[6] = 0;
++        c.r[7] = fn;
++        c.r[4] = r4;
++        c.r[5] = r5;
++        bios.sys_gdrom(c, m);
++        return c.r[0];
++    };
++    const std::uint32_t kParams = 0x8C100000, kReply = 0x8C100100;
++    auto command = [&](std::uint32_t cmd, std::uint32_t p0, std::uint32_t p1, std::uint32_t p2) {
++        m.write32(kParams, p0);
++        m.write32(kParams + 4, p1);
++        m.write32(kParams + 8, p2);
++        const std::uint32_t id = call(0, cmd, kParams);
++        call(2, 0, 0);
++        call(1, id, kReply);
++    };
++    auto drive = [&] {
++        call(4, kReply, 0);
++        return m.read32(kReply);
++    };
++    CHECK(drive() == 1);
++    command(0x14, 2, 2, 15);
++    CHECK(bios.cd_audio.playing());
++    CHECK(drive() == 3);
++    command(0x16, 0, 0, 0);
++    CHECK(drive() == 1);
++    command(0x22, 1, 14, kReply + 0x100);
++    CHECK(m.read8(kReply + 0x101) == 0x12);
++    command(0x17, 0, 0, 0);
++    CHECK(drive() == 3);
++    command(0x11, 150, 1, 0x8C200000);
++    CHECK_FALSE(bios.cd_audio.playing());
++    CHECK(bios.counts["gdrom.cdda_cut_by_read"] == 1);
++}
++
++TEST_CASE("cdda: the AICA mixes it through output volumes 16 and 17") {
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    dream::System sys;
++    using A = dream::aica::Aica;
++    A aica{sys.sched, sys.holly, sys.memory};
++    aica.mixer.cdda = &cd;
++    aica.write(A::kRegBase + 0x2800, 15, 2);  // master volume
++    std::int16_t l = 0, r = 0;
++    cd.play_tracks(2, 2, 0);
++    for (int i = 0; i < 100; ++i) aica.mixer.sample(l, r);
++    CHECK(l == 0);  // send levels are zero
++    CHECK(r == 0);
++    aica.write(A::kRegBase + 0x2040, 0x0F1F, 2);  // left input: full level, pan left
++    aica.write(A::kRegBase + 0x2044, 0x0F0F, 2);  // right input: full level, pan right
++    for (int i = 0; i < 100; ++i) aica.mixer.sample(l, r);
++    CHECK(l > 900);
++    CHECK(l <= 1000);
++    CHECK(r > 150);
++    CHECK(r <= 199);
++}
+-- 
+2.54.0 (Apple Git-157)
+

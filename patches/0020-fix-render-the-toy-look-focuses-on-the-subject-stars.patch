@@ -1,0 +1,241 @@
+From 4bb4b9d4b3fa4e3e6af374f04878d34e1463da55 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:07:52 +0100
+Subject: [PATCH 20/21] fix(render): the toy look focuses on the subject, stars
+ are not lettering
+
+The port can name the distance of its subject; the focus no longer jumps to
+whatever transparent disc is in the middle. Lettering needs pieces of at
+least 4 pixels, so a sky full of stars stays behind the houses.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ engine/render/include/dream/render/look.h |  5 +++-
+ engine/render/src/look.cpp                | 34 +++++++++++++++--------
+ engine/render/src/vk/offscreen.cpp        |  6 ++--
+ engine/render/tests/test_look.cpp         | 14 ++++++----
+ include/dreamcomp/port.h                  |  3 ++
+ src/core.cpp                              |  4 +++
+ 6 files changed, 46 insertions(+), 20 deletions(-)
+
+diff --git a/engine/render/include/dream/render/look.h b/engine/render/include/dream/render/look.h
+index 2094711..d45768e 100644
+--- a/engine/render/include/dream/render/look.h
++++ b/engine/render/include/dream/render/look.h
+@@ -31,6 +31,8 @@ struct LookOptions {
+     float up[3] = {0.0f, -0.573f, -0.819f};
+     // Focal length over the height of the picture.
+     float focal = 1.45f;
++    // The distance (w) of the player's figure when the game's port knows it; 0: find it in the frame.
++    float subject = 0.0f;
+ };
+ 
+ inline LookOptions& look_options() {
+@@ -49,7 +51,8 @@ bool is_flat_text(const Frame& frame, const Polygon& p, const std::vector<float>
+ 
+ // The distance (w) of what fills the middle of the screen, or 0 when the frame has no 3D world
+ // there: a menu, a film, a loading picture. Those are shown without the look.
+-float focus_distance(const Frame& frame, float hud_z);
++// `subject`: see LookOptions; it takes the place of the search, not of the test for a world.
++float focus_distance(const Frame& frame, float hud_z, float subject = 0.0f);
+ 
+ // Takes the grain out of a texture and keeps its drawing: fine contrast below a threshold is
+ // flattened, joints, outlines and painted figures stay. Alpha is untouched. `wrap`: the texture
+diff --git a/engine/render/src/look.cpp b/engine/render/src/look.cpp
+index 2a86a1c..c1d2c45 100644
+--- a/engine/render/src/look.cpp
++++ b/engine/render/src/look.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <iterator>
++#include <utility>
+ 
+ namespace dream::render {
+ 
+@@ -16,49 +18,54 @@ bool on_hud_layer(const Frame& frame, const Polygon& p, float hud_z) noexcept {
+ namespace {
+ 
+ // A letter's piece: untextured, every vertex at the same depth, no larger than a big letter.
+-bool text_piece(const Frame& frame, const Polygon& p) noexcept {
++// Returns its longer side in pixels, or a negative number when it is something else.
++float text_piece(const Frame& frame, const Polygon& p) noexcept {
+     if ((p.pcw & 0x8u) != 0 || p.count < 3)
+-        return false;
++        return -1.0f;
+     const Vertex& a = frame.vertices[p.first];
+     float x0 = a.x, x1 = a.x, y0 = a.y, y1 = a.y;
+     for (std::uint32_t i = 1; i < p.count; ++i) {
+         const Vertex& v = frame.vertices[p.first + i];
+         if (v.z != a.z)
+-            return false;
++            return -1.0f;
+         x0 = std::min(x0, v.x), x1 = std::max(x1, v.x);
+         y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+     }
+-    return x1 - x0 <= 64.0f && y1 - y0 <= 64.0f;
++    const float side = std::max(x1 - x0, y1 - y0);
++    return side <= 64.0f ? side : -1.0f;
+ }
+ 
+ }  // namespace
+ 
+ std::vector<float> text_depths(const Frame& frame, const LookOptions& options) {
+-    std::vector<float> all, out;
++    std::vector<std::pair<float, float>> all;  // depth, size
++    std::vector<float> out;
+     if (!options.flat_text)
+         return out;
+     for (const auto& list : frame.lists)
+         for (const Polygon& p : list)
+-            if (text_piece(frame, p) && frame.vertices[p.first].z < options.hud_z)
+-                all.push_back(frame.vertices[p.first].z);
++            if (const float side = text_piece(frame, p); side >= 0.0f && frame.vertices[p.first].z < options.hud_z)
++                all.emplace_back(frame.vertices[p.first].z, side);
+     std::sort(all.begin(), all.end());
+     // A short word is already some twenty pieces; a stray triangle facing the camera is not text.
++    // Stars in the sky share a depth as well, but all of them are points; letters have strokes.
+     constexpr std::ptrdiff_t kPieces = 12;
++    constexpr float kStroke = 4.0f;
+     for (auto it = all.begin(); it != all.end();) {
+-        const auto end = std::upper_bound(it, all.end(), *it);
+-        if (end - it >= kPieces)
+-            out.push_back(*it);
++        const auto end = std::find_if(it, all.end(), [&](const auto& o) { return o.first != it->first; });
++        if (end - it >= kPieces && std::prev(end)->second >= kStroke)
++            out.push_back(it->first);
+         it = end;
+     }
+     return out;
+ }
+ 
+ bool is_flat_text(const Frame& frame, const Polygon& p, const std::vector<float>& depths) noexcept {
+-    return !depths.empty() && text_piece(frame, p) &&
++    return !depths.empty() && text_piece(frame, p) >= 0.0f &&
+            std::binary_search(depths.begin(), depths.end(), frame.vertices[p.first].z);
+ }
+ 
+-float focus_distance(const Frame& frame, float hud_z) {
++float focus_distance(const Frame& frame, float hud_z, float subject) {
+     std::vector<float> middle;
+     unsigned solid = 0;
+     for (const Polygon& p : frame.lists[static_cast<unsigned>(ListType::Opaque)]) {
+@@ -75,6 +82,9 @@ float focus_distance(const Frame& frame, float hud_z) {
+     // A handful of tilted pieces is a picture with an effect, not a world.
+     if (solid < 40 || middle.size() < 8)
+         return 0.0f;
++    // Fruit, sparks and enemies are discs like the figure, so a known subject needs no search.
++    if (subject > 0.0f)
++        return subject;
+     // A figure drawn as a blended disc that faces the camera, in the middle: that is who to look at.
+     for (const Polygon& p : frame.lists[static_cast<unsigned>(ListType::Translucent)]) {
+         if (p.count != 4 || !(p.pcw & 0x8u))
+diff --git a/engine/render/src/vk/offscreen.cpp b/engine/render/src/vk/offscreen.cpp
+index 98de457..425676e 100644
+--- a/engine/render/src/vk/offscreen.cpp
++++ b/engine/render/src/vk/offscreen.cpp
+@@ -256,11 +256,13 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+     // jump when something passes through the middle of the screen, but at once after a cut.
+     const LookOptions& look = look_options();
+     const float focus =
+-        look.mode == LookOptions::Mode::Off ? 0.0f : focus_distance(frame, look.hud_z);
++        look.mode == LookOptions::Mode::Off ? 0.0f : focus_distance(frame, look.hud_z, look.subject);
+     looked_ = focus > 0.0f && make_look();
+     if (looked_) {
+         const float ratio = focus_ > 0.0f ? focus / focus_ : 0.0f;
+-        focus_ = ratio > 0.75f && ratio < 1.33f ? focus_ + (focus - focus_) * 0.08f : focus;
++        // A distance the port gave moves with the camera and must be followed closely.
++        const float rate = look.subject > 0.0f ? 0.3f : 0.08f;
++        focus_ = ratio > 0.75f && ratio < 1.33f ? focus_ + (focus - focus_) * rate : focus;
+     } else {
+         focus_ = 0.0f;
+     }
+diff --git a/engine/render/tests/test_look.cpp b/engine/render/tests/test_look.cpp
+index c4f43f6..64f5fae 100644
+--- a/engine/render/tests/test_look.cpp
++++ b/engine/render/tests/test_look.cpp
+@@ -13,13 +13,13 @@ std::uint32_t grey(int v) {
+ }
+ int red(std::uint32_t c) { return static_cast<int>(c & 0xFFu); }
+ 
+-void add(Frame& f, ListType list, float x, float y, float z, float dz) {
++void add(Frame& f, ListType list, float x, float y, float z, float dz, float step = 1.0f) {
+     Polygon p;
+     p.first = static_cast<std::uint32_t>(f.vertices.size());
+     p.count = 3;
+     for (int i = 0; i < 3; ++i) {
+         Vertex v{};
+-        v.x = x + static_cast<float>(i);
++        v.x = x + step * static_cast<float>(i);
+         v.y = y;
+         v.z = z + dz * static_cast<float>(i);
+         f.vertices.push_back(v);
+@@ -60,18 +60,21 @@ TEST_CASE("the focus is the middle of the world, and a flat picture has none") {
+     for (int i = 0; i < 60; ++i) add(f, ListType::Opaque, 300, 200, 0.001f, 0.0000001f);
+     add(f, ListType::Opaque, 300, 200, 1.0f, 0.0f);  // a counter on the 2D layer
+     CHECK(focus_distance(f, 0.2f) == doctest::Approx(1000.0f).epsilon(0.01));
++    CHECK(focus_distance(f, 0.2f, 700.0f) == 700.0f);  // the port knows where the figure is
+     CHECK(on_hud_layer(f, f.lists[0].back(), 0.2f));
+     CHECK_FALSE(on_hud_layer(f, f.lists[0].front(), 0.2f));
+     Frame picture;
+     for (int i = 0; i < 60; ++i) add(picture, ListType::Opaque, 300, 200, 0.001f, 0.0f);
+     CHECK(focus_distance(picture, 0.2f) == 0.0f);
++    CHECK(focus_distance(picture, 0.2f, 700.0f) == 0.0f);
+ }
+ 
+ TEST_CASE("text of small flat pieces in the world is found by its depth") {
+     Frame f;
+     for (int i = 0; i < 60; ++i) add(f, ListType::Opaque, 300, 200, 0.001f, 0.0000001f);  // world
+     for (int i = 0; i < 3; ++i) add(f, ListType::Opaque, 300, 200, 0.003f, 0.0f);  // stray triangles
+-    for (int i = 0; i < 20; ++i) add(f, ListType::Opaque, 300, 200, 0.002f, 0.0f);  // a word
++    for (int i = 0; i < 20; ++i) add(f, ListType::Opaque, 300, 200, 0.002f, 0.0f, 4.0f);  // a word
++    for (int i = 0; i < 200; ++i) add(f, ListType::Opaque, 3.0f * static_cast<float>(i), 200, 0.0002f, 0.0f);  // stars
+     LookOptions o;
+     CHECK(text_depths(f, o).empty());
+     o.flat_text = true;
+@@ -79,9 +82,10 @@ TEST_CASE("text of small flat pieces in the world is found by its depth") {
+     REQUIRE(depths.size() == 1);
+     CHECK(depths[0] == 0.002f);
+     auto& list = f.lists[static_cast<unsigned>(ListType::Opaque)];
+-    CHECK(is_flat_text(f, list.back(), depths));
++    CHECK(is_flat_text(f, list[63], depths));
+     CHECK_FALSE(is_flat_text(f, list.front(), depths));
+     CHECK_FALSE(is_flat_text(f, list[60], depths));
+-    list.back().pcw |= 0x8u;  // a textured piece is not text
+     CHECK_FALSE(is_flat_text(f, list.back(), depths));
++    list[63].pcw |= 0x8u;  // a textured piece is not text
++    CHECK_FALSE(is_flat_text(f, list[63], depths));
+ }
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index f62210a..109b38a 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -79,6 +79,9 @@ struct PortInfo {
+         bool flat_text = false;                   // so is text of small untextured pieces in the world
+         float up[3] = {0.0f, -0.573f, -0.819f};   // the world's up in view space (y down, z away)
+         float focal = 1.45f;                      // focal length over the picture's height
++        // The distance (w) of the player's figure in the frame being drawn, 0 when unknown: what the
++        // look focuses on. Null: found in the picture.
++        float (*subject)() = nullptr;
+     };
+     LookRule look;
+ 
+diff --git a/src/core.cpp b/src/core.cpp
+index 12607b2..308b4c2 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -626,6 +626,10 @@ public:
+     // player's overrides. While the F1 editor watches, every frame also leaves a snapshot of the
+     // HUD for it -- with a 4:3 picture too, where nothing is moved.
+     void on_frame(dream::render::Frame& frame) override {
++#ifdef DREAMCOMP_HAS_PRESENTER
++        if (g_port && g_port->look.subject)
++            dream::render::look_options().subject = g_port->look.subject();
++#endif
+         // Before the HUD correction, which moves pieces off whole console pixels.
+         if (sharp_2d_)
+             sharpened_ += sharpen_2d(frame);
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,461 @@
+From 5d44941aa66dbf5045ddc03c40d3c41aabbc2428 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:50:45 +0100
+Subject: [PATCH 21/21] fix: sound starts with a full reserve, the menu pauses,
+ calmer screen effects
+
+The sound queue began empty and took half a minute to fill, so every slow
+frame crackled. The open menu now holds the game. Screen effects keep the
+picture's brightness, the curved glass is far weaker, and there is a new one:
+a VGA monitor with 480 fine lines.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |  2 +-
+ docs/engine-changes.md                        |  1 +
+ engine/audio/src/sdl_sink.cpp                 | 19 +++-
+ .../render/include/dream/render/vk/present.h  |  9 +-
+ engine/render/shaders/present.frag            | 93 +++++++++++--------
+ engine/render/src/vk/present.cpp              |  5 +-
+ engine/runtime/boot/boot_main.cpp             |  6 +-
+ include/dreamcomp/frontend.h                  |  3 +-
+ src/core.cpp                                  | 12 ++-
+ src/frontend/menu_ui.cpp                      |  6 +-
+ src/frontend/overlay.cpp                      |  3 +-
+ 11 files changed, 103 insertions(+), 56 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 2fb26ee..19a1cbb 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -20,7 +20,7 @@ style, reproduced in dreamcomp's own RML/RCSS; none of RecompFrontend's files ar
+ | `--launcher-screenshot F.png [--launcher-screen NAME] [--launcher-size WxH]` | renders `launcher` and `settings/<tab>` to `F-<screen>.png` (or `F.png` for one) and exits; nothing is saved |
+ 
+ In game: **Escape** or a pad's **Select/Back** opens and closes the panel (on the tab used last,
+-General at first). **The game keeps running**; while the panel is open the keyboard and pads drive
++General at first). **The game is paused** and its last frame redrawn, so a changed setting shows at once; the keyboard and pads drive
+ the panel and the game sees its buttons released. Start stays the game's. **F1** opens the HUD
+ editor (docs/HUD.md: per-element anchors over the running game) in the same overlay, **F2** the
+ same editor as a list with an anchor dropdown per element; it no longer
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 31e358b..2c8f574 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -115,6 +115,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/render/include/dream/render/look.h`, `engine/render/src/look.cpp`, `engine/render/include/dream/render/vk/look.h`, `engine/render/include/dream/render/vk/renderer.h`, `engine/render/src/vk/look.cpp`, `engine/render/src/vk/offscreen.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/shaders/look.glsl`, `engine/render/shaders/look_final.frag`, `engine/render/shaders/look_light.frag`, `engine/render/shaders/look_normal.frag`, `engine/render/shaders/look_soft.frag`, `engine/render/tests/test_look.cpp` | The toy look: `strength` (thinner band in focus, deeper contact shadows, shadows cast by one lamp, contrast); `flat_text` keeps text drawn among the world on the 2D layer; blended figures write their depth and can be the focus; black stays black under glow and shine | dreamcomp setting `look_strength` = 1 to 4; 1 is the look as it was | not offered yet |
+ | 2026-12-22 | `engine/render/src/vk/window.cpp` | macOS: fullscreen as a borderless window on the current Space | A Space of its own means a switch, during which another program can take the keyboard focus | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}`, `engine/runtime/boot/boot_main.cpp` | `PresentOptions::screen` / `screen_strength` replace `scanlines`: seven kinds of screen (scanlines, aperture grille, slot mask, arcade, composite, LCD, monochrome); `bulge`; `frame`: a computed television or cabinet around the picture, which mirrors itself in it. The triangle now covers the whole target. `DREAM_WINDOW_SIZE=WxH` sets the window size for pictures | Settings menu: Screen effect, Curved glass, TV frame |
++| 2026-12-23 | `engine/audio/src/sdl_sink.cpp`, `engine/runtime/boot/boot_main.cpp`, `engine/render/shaders/present.frag`, `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp` | Sound starts, and starts again after running dry, with a full reserve (silence up to `target`). An extension's pause redraws the last list only if a list drew the picture. Screen effects recalibrated: as bright as without, finer mask on small screens, curvature by length instead of by width; new `Screen::Monitor` (480 lines) | The queue began empty and took half a minute to fill at 0.5 %: crackles at every slow frame. The tubes were too dark, the curved glass too strong, worst at 21:9 | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/audio/src/sdl_sink.cpp b/engine/audio/src/sdl_sink.cpp
+index f6ea7d6..e8db8fd 100644
+--- a/engine/audio/src/sdl_sink.cpp
++++ b/engine/audio/src/sdl_sink.cpp
+@@ -69,9 +69,17 @@ void Sink::push(std::int16_t left, std::int16_t right) {
+     if (block_.size() < kBlockFrames * 2)
+         return;
+     const unsigned queued = queued_samples();
+-    // Ran dry since the last block (not counting the very first fill): something was audible.
+-    if (queued == 0 && blocks > 0)
++    // Ran dry since the last block (not counting the very first fill): something was audible. A few
++    // samples can stay behind in SDL's resampler, so "dry" is not exactly 0.
++    const bool dry = queued < kBlockFrames / 4;
++    if (dry && blocks > 0) {
+         ++underruns;
++        if (std::getenv("DREAM_AUDIO_TRACE"))
++            std::fprintf(stderr, "audio: dry at %llu ms\n", static_cast<unsigned long long>(SDL_GetTicks()));
++    }
++    if (blocks % 20 == 0 && std::getenv("DREAM_AUDIO_TRACE"))
++        std::fprintf(stderr, "audio: q %llu %u %.4f\n",
++                     static_cast<unsigned long long>(SDL_GetTicks()), queued, ratio);
+     if (rate_control && target > 0) {
+         // Proportional control on the queue error, clamped. Above target: play slightly faster.
+         const float error = (static_cast<float>(queued) - static_cast<float>(target)) /
+@@ -82,6 +90,13 @@ void Sink::push(std::int16_t left, std::int16_t right) {
+             ratio = r;
+         }
+     }
++    // Start, and start again after a pause or a stall, with a full reserve: silence first. Filled only
++    // by rate control it took half a minute, and until then every slow frame was a crackle.
++    if (dry && target > queued) {
++        const std::vector<std::int16_t> silence(std::size_t{target - queued} * 2, 0);
++        SDL_PutAudioStreamData(stream_, silence.data(),
++                               static_cast<int>(silence.size() * sizeof(std::int16_t)));
++    }
+     // The guest is far ahead of the device: throw this block away rather than let the delay
+     // between what is on screen and what is heard grow without limit. Dropping is audible once,
+     // whereas a queue that only grows is audible for the rest of the run.
+diff --git a/engine/render/include/dream/render/vk/present.h b/engine/render/include/dream/render/vk/present.h
+index 69b076f..f0005eb 100644
+--- a/engine/render/include/dream/render/vk/present.h
++++ b/engine/render/include/dream/render/vk/present.h
+@@ -44,10 +44,11 @@ struct PresentOptions {
+         Composite,   // a yellow video cable: smeared colours, dots on edges
+         Lcd,         // an early handheld's grid
+         Mono,        // a black and white television
++        Monitor,     // a computer monitor on the VGA box: 480 fine lines, sharp
+     };
+     Screen screen = Screen::Plain;
+     float screen_strength = 0.5f;  // 0..1
+-    float bulge = 0.0f;            // how far the glass bulges: 0 flat, 0.1 strong
++    float bulge = 0.0f;            // how far the glass bulges: 0 flat, 0.03 strong
+     // A frame around the picture, which shrinks to make room for it. Drawn by the shader.
+     enum class Frame : std::uint8_t { None, Wood, Black, Cabinet };
+     Frame frame = Frame::None;
+@@ -60,6 +61,12 @@ inline float scanline_rows(float rows) {
+     return n >= 2.0f ? n : 0.0f;
+ }
+ 
++// The same for all 480 lines of a VGA picture. Below three rows a line has no room for a gap.
++inline float vga_line_rows(float rows) {
++    const float n = std::floor(rows / 480.0f + 0.5f);
++    return n >= 3.0f ? n : 0.0f;
++}
++
+ inline PresentOptions& present_options() {
+     static PresentOptions o;
+     return o;
+diff --git a/engine/render/shaders/present.frag b/engine/render/shaders/present.frag
+index bd2ce6b..480d4c0 100644
+--- a/engine/render/shaders/present.frag
++++ b/engine/render/shaders/present.frag
+@@ -19,7 +19,8 @@ layout(push_constant) uniform Push {
+     vec2 texel;  // one source texel in texture coordinates
+     vec2 taps;   // source texels covered per output pixel, per axis; 1 when magnifying
+     vec4 mode;   // x: 1 keeps the texture's (premultiplied) alpha -- an overlay layer (dreamcomp)
+-                 // y: unused; z: output rows per scanline; w: rows of the picture
++                 // y: output rows per line of a 480-line monitor, 0: too few to show them;
++                 // z: output rows per scanline; w: rows of the picture
+     vec4 view;   // xy: the picture's size in output pixels; z: width of the television's panel
+     vec4 fx;     // x: screen effect (PresentOptions::Screen); y: its strength 0..1;
+                  // z: how far the glass bulges; w: frame (PresentOptions::Frame)
+@@ -33,24 +34,26 @@ layout(location = 0) out vec4 colour;
+ const int kMaxTaps = 4;
+ 
+ const int kScanlines = 1, kTrinitron = 2, kTelevision = 3, kArcade = 4, kComposite = 5, kLcd = 6,
+-          kMono = 7;
++          kMono = 7, kMonitor = 8;
+ const int kWood = 1, kBlack = 2, kCabinet = 3;
+ 
+ // Scanlines (dreamcomp): a dark gap between the lines, as on a tube. A line is a whole number of
+ // output rows, so the pattern is even at every window size instead of beating against the pixels.
+ // Bright lines are wider than dark ones, and the picture is lifted a little for the light lost.
+ // On bulging glass the lines bend, so there they are a smooth wave.
+-float line_gap(float y) {
+-    if (push.mode.z <= 0.0)
++float line_gap(float y, float rows) {
++    if (rows <= 0.0)
+         return 0.0;
+     const float row = y * push.mode.w;
+-    return 0.5 + 0.5 * cos(6.2831853 * (push.fx.z > 0.0 ? (row - 0.5) / push.mode.z
+-                                                        : fract(floor(row) / push.mode.z)));
++    return 0.5 + 0.5 * cos(6.2831853 * (push.fx.z > 0.0 ? (row - 0.5) / rows
++                                                        : fract(floor(row) / rows)));
+ }
+ 
+ vec3 scanlines(vec3 c, float y, float amount) {
+     const float light = max(c.r, max(c.g, c.b));
+-    return min(c * (1.0 + 0.3 * amount), 1.0) * (1.0 - amount * line_gap(y) * (1.0 - 0.4 * light));
++    // Lifted for all three colours alike, or yellow would turn green.
++    return c * min(1.0 + 0.4 * amount, 1.0 / max(light, 0.001)) *
++           (1.0 - amount * line_gap(y, push.mode.z) * (1.0 - 0.4 * light));
+ }
+ 
+ // The picture at `uv`, every source texel under the output pixel averaged.
+@@ -88,7 +91,7 @@ vec3 blurred(vec2 uv, float r) {
+ 
+ // What a colour signal's narrow bandwidth does: brightness a little soft, colour smeared sideways.
+ vec3 cable(vec2 uv, float amount) {
+-    const float dx = 0.0016 * amount;  // of the picture's width
++    const float dx = 0.0021 * amount * push.view.y / push.view.x;  // the same length at any width
+     vec3 wide = vec3(0.0);
+     float bright = 0.0, total = 0.0, near = 0.0;
+     for (int i = -4; i <= 4; ++i) {
+@@ -106,7 +109,11 @@ vec3 cable(vec2 uv, float amount) {
+ }
+ 
+ // The coloured phosphor in front of output pixel `at`: 1 where a colour shines, less elsewhere.
++// Stripes three pixels wide look coarse on a small screen, so there it is magenta and green.
++bool fine() { return push.view.y < 1000.0; }
+ vec3 stripes(float x) {
++    if (fine())
++        return mod(floor(x), 2.0) == 0.0 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+     const float k = mod(floor(x), 3.0);
+     return vec3(k == 0.0, k == 1.0, k == 2.0);
+ }
+@@ -117,7 +124,7 @@ vec3 screen(vec2 uv) {
+     if (kind == 0)
+         return picture(uv).rgb;
+     if (kind == kScanlines)
+-        return scanlines(picture(uv).rgb, uv.y, push.mode.z > 0.0 ? s : 0.0);
++        return scanlines(picture(uv).rgb, uv.y, 0.75 * s);
+ 
+     const float dot_px = max(1.0, floor(push.view.y / 1080.0 + 0.5));
+     const vec2 at = floor(gl_FragCoord.xy / dot_px);
+@@ -127,50 +134,55 @@ vec3 screen(vec2 uv) {
+         const vec2 edge = step(fract(cell), vec2(0.999 / max(push.mode.z, 2.0)));
+         const float grid = max(edge.x, edge.y);
+         const vec3 washed = mix(c, vec3(luma(c)), 0.15 * s) * (1.0 - 0.08 * s) + 0.05 * s;
+-        return min(washed * (1.0 + 0.25 * s), 1.0) * (1.0 - 0.6 * s * grid);
++        return min(washed * (1.0 + 0.25 * s), 1.0) * (1.0 - 0.45 * s * grid);
+     }
+ 
+     vec3 c = kind == kTelevision || kind == kComposite || kind == kMono
+-                 ? cable(uv, kind == kComposite ? 0.5 + 1.5 * s : 0.3 + 0.5 * s)
++                 ? cable(uv, kind == kComposite ? 0.4 + 1.0 * s : 0.2 + 0.4 * s)
+                  : picture(uv).rgb;
+     if (kind == kComposite) {
+         // Dots crawl along colour edges: brightness and colour share one wire.
+         const float edge = length(c - picture(uv).rgb);
+         const float dots = mod(at.x + at.y, 2.0) * 2.0 - 1.0;
+-        return clamp(scanlines(c + 0.35 * s * edge * dots, uv.y, 0.25 * s), 0.0, 1.0);
++        return clamp(scanlines(c + 0.22 * s * edge * dots, uv.y, 0.25 * s), 0.0, 1.0);
+     }
+     if (kind == kMono)
+         c = vec3(luma(c)) * vec3(0.93, 0.98, 1.04);
+ 
+     // Light adds up in linear terms: the glow, the gaps and the phosphor work on squared values.
+-    const vec3 halo = blurred(uv, kind == kArcade ? 0.022 : 0.014);
+-    const float glow = s * (kind == kArcade ? 0.30 : 0.14);
+-    vec3 l = c * c * (1.0 - 0.5 * glow) + halo * halo * glow;
++    // Amounts at medium strength (s = 0.5) are close to what the well-known tube shaders start with
++    // (guest-advanced, aperture, geom, Lottes): a mask of 0.3, gaps you see up close, little glow.
++    const vec3 halo = blurred(uv, kind == kArcade ? 0.018 : 0.011);
++    const float glow = s * (kind == kArcade ? 0.20 : kind == kMonitor ? 0.08 : 0.13);
++    vec3 l = c * c * (1.0 - glow) + halo * halo * glow;
+     const float bright = clamp(max(l.r, max(l.g, l.b)), 0.0, 1.0);
+-    const float lines = min(s * (kind == kTrinitron ? 0.9 : kind == kArcade ? 1.7 : 0.8), 0.95);
+-    float gaps = 1.0 - lines * line_gap(uv.y) * (1.0 - 0.35 * bright);
+-    vec3 mask = vec3(gaps);
+-    float lift = 1.0 + 0.7 * lines;
++    const float lines = s * (kind == kArcade ? 0.95 : kind == kTrinitron ? 0.60 : 0.50);
++    // Bright lines are wider than dark ones.
++    const float gap = line_gap(uv.y, kind == kMonitor ? push.mode.y : push.mode.z);
++    vec3 mask = vec3(1.0 - lines * gap * (1.0 - 0.5 * bright));
++    float light = (kind == kMonitor ? push.mode.y : push.mode.z) > 0.0
++                      ? 1.0 - 0.5 * lines * (1.0 - 0.5 * bright) : 1.0;
+     if (kind != kMono) {
+         vec3 dots = stripes(at.x);
+-        float deep = 1.1 * s;
+-        if (kind != kTrinitron) {
+-            // Slots: every other group of three sits half a slot lower, with a bar between slots.
+-            const float shift = mod(floor(at.x / 3.0), 2.0) * 2.0;
+-            const float bar = mod(at.y + shift, 4.0) < 1.0 ? 1.0 : 0.0;
+-            dots *= 1.0 - 0.6 * bar;
+-            deep = (kind == kTelevision ? 1.0 : 0.7) * s;
+-        }
+         // Bright spots flood the mask, as they do on glass.
+-        deep = min(deep, 0.85) * (1.0 - 0.3 * bright);
++        const float deep = (kind == kMonitor ? 0.45 : 0.62) * s * (1.0 - 0.3 * bright);
++        const float shine = fine() ? 0.5 : 1.0 / 3.0;  // the share of a colour's pixels that are lit
++        if (kind == kTelevision || kind == kArcade) {
++            // Slots: every other group sits half a slot lower, with a bar between slots.
++            const float group = fine() ? 2.0 : 3.0;
++            const float bar = mod(at.y + mod(floor(at.x / group), 2.0) * 2.0, 4.0) < 1.0 ? 1.0 : 0.0;
++            mask *= 1.0 - 0.35 * deep * bar;
++            light *= 1.0 - 0.0875 * deep;
++        }
+         mask *= mix(vec3(1.0), dots, deep);
+-        lift /= 1.0 - (kind == kTrinitron ? 0.6 : 0.64) * deep;
++        light *= 1.0 - (1.0 - shine) * deep;
+     }
+-    // Brighter first, with the brightest rounded off (all three colours alike, or yellow would turn
+-    // green), then the gaps: they stay dark in bright places.
+-    l *= lift;
+-    l = min(l / (1.0 + max(max(l.r, max(l.g, l.b)) - 0.7, 0.0)), 1.25) * mask;
+-    return sqrt(clamp(l, 0.0, 1.0));
++    // As bright as without the effect: lifted by just what gaps and mask take. The brightest spots
++    // are rounded off, all three colours alike, or yellow would turn green.
++    l /= light;
++    const float top = max(l.r, max(l.g, l.b));
++    l /= 1.0 + max(top - 1.15, 0.0) * 0.6;
++    return sqrt(clamp(l * mask, 0.0, 1.0));
+ }
+ 
+ // ---- the television around the picture ------------------------------------------------------------
+@@ -326,19 +338,20 @@ void main() {
+     // Bulging glass: the picture's edges bow outwards to the frame, its corners draw in. Nothing
+     // of the picture is lost.
+     const vec2 c = v_uv * 2.0 - 1.0;
+-    const vec2 bent = c + c * c.yx * c.yx * bulge;
++    // A tube bows by the same length on every side, so a wide picture's sides bend less for their
++    // width: otherwise 21:9 looks like a fish-eye.
++    const vec2 bent = c + c * c.yx * c.yx * bulge *
++                              vec2(0.75 * min(1.0, 4.0 / 3.0 * push.view.y / push.view.x), 1.0);
+     const vec2 uv = bent * 0.5 + 0.5;
+     const vec2 half_screen = vec2(0.5 * push.view.x / push.view.y, 0.5);
+-    const float glass = box(bent * half_screen, half_screen, 0.022);
++    const float glass = box(bent * half_screen, half_screen, 0.010 + 0.35 * bulge);
+     const float inside = cover(glass);
+     vec3 out_colour = vec3(0.0);
+     if (inside > 0.0) {
+         out_colour = screen(clamp(uv, vec2(0.0), vec2(1.0)));
+         if (bulge > 0.0) {
+-            // Thick glass: darker towards the edge, and a faint window's shine at the top left.
+-            const vec2 e = uv * (1.0 - uv);
+-            out_colour *= mix(1.0, clamp(pow(16.0 * e.x * e.y, 0.22), 0.0, 1.0), min(bulge * 6.0, 0.7));
+-            out_colour += 0.030 * smoothstep(0.75, 0.0, length((uv - vec2(0.22, 0.10)) * vec2(1.0, 1.6)));
++            // Thick glass: a little darker, only towards the corners.
++            out_colour *= 1.0 - min(5.0 * bulge, 0.2) * smoothstep(0.75, 1.42, length(c));
+         }
+     }
+     if (inside < 1.0 && frame != 0)
+diff --git a/engine/render/src/vk/present.cpp b/engine/render/src/vk/present.cpp
+index e93a5d9..4e256d8 100644
+--- a/engine/render/src/vk/present.cpp
++++ b/engine/render/src/vk/present.cpp
+@@ -17,7 +17,7 @@ struct PushConstants {
+     float texel[2];  // one source texel in texture coordinates
+     float taps[2];   // source texels per output pixel, per axis; 1 or less when magnifying
+     float mode[4];   // x: 1 keeps the texture's alpha (overlay layer), 0 writes opaque;
+-                     // y: unused; z, w: rows per scanline, rows of the picture
++                     // y: rows per VGA line; z, w: rows per scanline, rows of the picture
+     float view[4];   // the picture's size in output pixels; the television's panel; unused
+     float fx[4];     // screen effect, its strength, bulge, frame
+ };
+@@ -451,8 +451,9 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
+     const float drawn_h = static_cast<float>(target.height) * push.scale[1];
+     if (const float per_line = scanline_rows(drawn_h); per_line > 0.0f) {
+         push.mode[2] = per_line;
+-        push.mode[3] = drawn_h;
+     }
++    push.mode[1] = vga_line_rows(drawn_h);
++    push.mode[3] = drawn_h;
+     push.view[0] = drawn_w;
+     push.view[1] = drawn_h;
+     push.texel[0] = 1.0f / static_cast<float>(width_);
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index e945bda..1cb2abe 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -633,7 +633,7 @@ struct Live {
+         // The in-between frame goes first, before the real frame's swapchain image is acquired
+         // (acquiring twice would wait on a fence the first acquire just reset).
+         const bool overlay_up = overlay_open();
+-        // An open overlay owns the keyboard and pads; the game keeps running with them released.
++        // An open overlay owns the keyboard and pads; the game sees them released.
+         window.set_game_input_blocked(overlay_up);
+         if (interpolate && interp_ready && from_renderer && !offscreen.readback && !show_fps &&
+             !menu.is_open() && !overlay_up) {
+@@ -2644,11 +2644,13 @@ int main(int argc, char** argv) {
+                 return false;
+             };
+             if (ext_paused()) {
++                // Not over a film or a loading picture: those were not drawn from a list.
++                const bool drawn = live->from_renderer;
+                 std::printf("paused by an extension at frame %llu\n",
+                             static_cast<unsigned long long>(sys.spg.frames()));
+                 while (ext_paused()) {
+                     for (auto* e : dream::host::extensions()) e->on_paused_tick();
+-                    if (!live->last_stream.empty()) {
++                    if (drawn && !live->last_stream.empty()) {
+                         const std::vector<std::uint32_t> stream = live->last_stream;
+                         live->render(stream);
+                     }
+diff --git a/include/dreamcomp/frontend.h b/include/dreamcomp/frontend.h
+index 63b45ba..bd744bc 100644
+--- a/include/dreamcomp/frontend.h
++++ b/include/dreamcomp/frontend.h
+@@ -100,7 +100,8 @@ public:
+     Overlay& operator=(const Overlay&) = delete;
+ 
+     bool on_event(const void* sdl_event);  // true: the overlay used it (host_ext.h)
+-    bool is_open() const;
++    bool is_open() const;    // the menu or the HUD editor
++    bool menu_open() const;  // the menu
+     void draw(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w, unsigned view_h);
+     // The menu rendered at the window's own size (premultiplied RGBA), for the engine to blend
+     // over the game on the GPU. `changed`: it was redrawn since the last call. Null while closed
+diff --git a/src/core.cpp b/src/core.cpp
+index 308b4c2..3b14d44 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -855,9 +855,12 @@ public:
+         return true;
+     }
+     bool overlay_open() override { return overlay_ && overlay_->is_open(); }
+-    // The HUD editor's pause (P key / Pause button): the game holds at its vblank and the last
+-    // frame is redrawn with each HUD change (host_ext.h guest_paused).
+-    bool guest_paused() override { return hud_paused_.load(std::memory_order_relaxed); }
++    // The game holds at its vblank while the menu is open, and with the HUD editor's pause (P key /
++    // Pause button). The last frame is drawn again each pass, so a changed setting shows at once
++    // (host_ext.h guest_paused).
++    bool guest_paused() override {
++        return hud_paused_.load(std::memory_order_relaxed) || (overlay_ && overlay_->menu_open());
++    }
+     void on_paused_tick() override {
+         if (overlay_)
+             overlay_->on_paused_tick();
+@@ -957,13 +960,14 @@ private:
+                    : screen == "composite"  ? Present::Screen::Composite
+                    : screen == "lcd"        ? Present::Screen::Lcd
+                    : screen == "mono"       ? Present::Screen::Mono
++                   : screen == "monitor"    ? Present::Screen::Monitor
+                                             : Present::Screen::Plain;
+         const std::string strength = screen_strength(g_settings);
+         o.screen_strength = strength == "light" ? 0.3f : strength == "strong" ? 0.75f : 0.5f;
+         // The HUD editor places its boxes over a flat picture that fills the window.
+         hud_flat_ = hud_watch_.load(std::memory_order_relaxed);
+         const std::string curve = hud_flat_ ? "off" : in_effect("screen_curve", "off");
+-        o.bulge = curve == "slight" ? 0.035f : curve == "strong" ? 0.09f : 0.0f;
++        o.bulge = curve == "slight" ? 0.012f : curve == "strong" ? 0.03f : 0.0f;
+         const std::string frame = hud_flat_ ? "off" : in_effect("tv_frame", "off");
+         o.frame = frame == "wood"     ? Present::Frame::Wood
+                   : frame == "black"  ? Present::Frame::Black
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 1f33046..3a31ca0 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -991,6 +991,7 @@ std::string MenuUi::tab_graphics() {
+     s += row_radio("screen", "Screen effect",
+                    {{"off", "Off"},
+                     {"scanlines", "Scanlines"},
++                    {"monitor", "VGA monitor"},
+                     {"trinitron", "Trinitron"},
+                     {"television", "Television"},
+                     {"arcade", "Arcade"},
+@@ -998,7 +999,8 @@ std::string MenuUi::tab_graphics() {
+                     {"lcd", "Handheld"},
+                     {"mono", "Black & white"}},
+                    screen,
+-                   "<b>Scanlines</b>: dark gaps between the lines.<br/><b>Trinitron</b>: a sharp tube "
++                   "<b>Scanlines</b>: dark gaps between the lines.<br/><b>VGA monitor</b>: the sharpest, as over the Dreamcast's VGA box, "
++                   "with very fine lines.<br/><b>Trinitron</b>: a sharp tube "
+                    "with fine upright stripes.<br/><b>Television</b>: a living-room tube, softer, with "
+                    "slots.<br/><b>Arcade</b>: deep gaps and glowing colours.<br/><b>Video cable</b>: "
+                    "smeared colours, as over the yellow plug.<br/><b>Handheld</b>: the grid of an old "
+@@ -1013,7 +1015,7 @@ std::string MenuUi::tab_graphics() {
+     s += row_radio("screen_curve", "Curved glass",
+                    {{"off", "Flat"}, {"slight", "Slight"}, {"strong", "Strong"}},
+                    original ? "off" : draft_.get("screen_curve", "off"),
+-                   "Bulges the picture like an old tube, with round corners. Nothing of the picture "
++                   "Bends the picture very slightly, like the glass of a tube. Nothing of the picture "
+                    "is cut off.",
+                    true, !original);
+     s += row_radio("tv_frame", "TV frame",
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index cddc0bb..6c45e72 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -1,7 +1,7 @@
+ // The frontend menu over the running game (docs/FRONTEND.md): MenuUi in InGame mode, drawn by
+ // the CPU renderer (soft_render.h) into an RGBA image that the engine blends over the game on the
+ // GPU (Extension::overlay_image), or composites into the frame for a test screenshot. Escape or a
+-// pad's Select/Back opens and closes it; the game keeps running. F1 opens the HUD editor
++// pad's Select/Back opens and closes it; the game is paused meanwhile. F1 opens the HUD editor
+ // (hud_editor.h) in the same overlay instead of the engine's binding screen.
+ //
+ // Threads: everything RmlUi does -- input, layout, rasterising -- runs on the overlay's own worker
+@@ -786,6 +786,7 @@ bool Overlay::on_event(const void* sdl_event) {
+     return impl_->on_event(*static_cast<const SDL_Event*>(sdl_event));
+ }
+ bool Overlay::is_open() const { return impl_->open.load(); }
++bool Overlay::menu_open() const { return impl_->open.load() && !impl_->hud_mode.load(); }
+ void Overlay::draw(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w, unsigned view_h) {
+     impl_->draw(rgba, w, h, view_w, view_h);
+ }
+-- 
+2.54.0 (Apple Git-157)
+

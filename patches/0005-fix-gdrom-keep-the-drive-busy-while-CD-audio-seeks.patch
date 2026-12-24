@@ -1,0 +1,153 @@
+From 5794a910bba9794dec5d14918fb046dd7f3e45df Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 08:36:05 +0100
+Subject: [PATCH 05/21] fix(gdrom): keep the drive busy while CD audio seeks
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../runtime/include/dream/runtime/hle/bios.h  |  2 +
+ engine/runtime/src/hle/bios.cpp               | 48 ++++++++++++++-----
+ engine/runtime/tests/test_cdda.cpp            | 13 ++++-
+ 3 files changed, 50 insertions(+), 13 deletions(-)
+
+diff --git a/engine/runtime/include/dream/runtime/hle/bios.h b/engine/runtime/include/dream/runtime/hle/bios.h
+index bf09d19..4a5af55 100644
+--- a/engine/runtime/include/dream/runtime/hle/bios.h
++++ b/engine/runtime/include/dream/runtime/hle/bios.h
+@@ -91,12 +91,14 @@ private:
+         std::uint32_t speed = 0, standby = 0xE10, read_flags = 0x19, read_retry = 8;
+         std::uint32_t callback = 0, callback_arg = 0;
+         std::uint32_t sector_mode[4] = {};
++        bool seeking = false;  // a PLAY whose pickup is still on its way (dreamcomp)
+     } gd_;
+ 
+     void gd_request(sh4::Ctx& c, ::dream::Memory& m);
+     void gd_exec(::dream::Memory& m);
+     void gd_start_read();
+     void gd_tick();
++    void gd_play();
+     std::uint64_t gd_ticks() const noexcept;
+     void write_sector(::dream::Memory& m, std::uint32_t dest, const std::uint8_t* data);
+ 
+diff --git a/engine/runtime/src/hle/bios.cpp b/engine/runtime/src/hle/bios.cpp
+index b86385c..0f53a09 100644
+--- a/engine/runtime/src/hle/bios.cpp
++++ b/engine/runtime/src/hle/bios.cpp
+@@ -87,6 +87,9 @@ enum : std::uint32_t {
+ };
+ enum : std::uint32_t { DRV_BUSY = 0, DRV_PAUSE = 1, DRV_STANDBY = 2, DRV_PLAY = 3, DRV_NODISC = 7 };
+ 
++// A GD-ROM drive's average access time is about a quarter of a second (200 MHz ticks).
++constexpr std::uint64_t kCdSeekTicks = 50'000'000;
++
+ }  // namespace
+ 
+ Bios::Bios(System& sys) : sys_(sys), flash_(sys.memory.flash()) {
+@@ -296,7 +299,23 @@ void Bios::gd_start_read() {
+     sys_.sched.request(gd_event_, gd_ticks());
+ }
+ 
++void Bios::gd_play() {
++    gd_.seeking = false;
++    const bool ok =
++        gd_.command == CMD_PLAY
++            ? cd_audio.play_tracks(gd_.params[0], gd_.params[1], gd_.params[2])
++            : cd_audio.play_fads(gd_.params[0] & 0xFFFFFFu, gd_.params[1] & 0xFFFFFFu,
++                                 gd_.params[2]);
++    if (!ok)
++        ++counts["gdrom.cdda_refused"];
++    gd_.status = GDC_COMPLETE;
++}
++
+ void Bios::gd_tick() {
++    if (gd_.status == GDC_BUSY && gd_.seeking) {
++        gd_play();
++        return;
++    }
+     if (gd_.status != GDC_BUSY || gd_.read_remaining == 0)
+         return;
+     const std::uint32_t batch = std::min<std::uint32_t>(gd_.read_remaining, 5);
+@@ -410,17 +429,17 @@ void Bios::gd_exec(::dream::Memory& m) {
+         }
+         case CMD_PLAY:   // params: first track, last track, repeats
+         case CMD_PLAY2:  // params: start FAD, end FAD, repeats
+-        {
+-            ++counts["gdrom.cdda"];
+-            const bool ok = gd_.command == CMD_PLAY
+-                                ? cd_audio.play_tracks(gd_.params[0], gd_.params[1], gd_.params[2])
+-                                : cd_audio.play_fads(gd_.params[0] & 0xFFFFFFu,
+-                                                     gd_.params[1] & 0xFFFFFFu, gd_.params[2]);
+-            if (!ok)
+-                ++counts["gdrom.cdda_refused"];
+-            gd_.status = GDC_COMPLETE;
+-            break;
+-        }
++            // The pickup has to get there first: the command stays busy, the drive reports BUSY and
++            // nothing is heard. Titles depend on it (Ms. Pac-Man Maze Madness asks for the drive's
++            // state right after PLAY, and stops the music at the next teleporter if it already
++            // says PLAY).
++            if (!gd_.seeking) {
++                ++counts["gdrom.cdda"];
++                cd_audio.stop();
++                gd_.seeking = true;
++                sys_.sched.request(gd_event_, kCdSeekTicks);
++            }
++            return;  // completes from the scheduler
+         case CMD_PAUSE:
+             ++counts["gdrom.cdda"];
+             cd_audio.pause();
+@@ -556,7 +575,10 @@ void Bios::sys_gdrom(sh4::Ctx& c, ::dream::Memory& m) {
+             // PLAY while CD audio runs, otherwise PAUSE whenever a disc is present: BUSY describes
+             // the drive mechanism, not a queued syscall command (Flycast's HLE agrees; Crazy Taxi
+             // behaves the same under either reading, measured 2026-09-12).
+-            m.write32(c.r[4], !disc_ ? DRV_NODISC : cd_audio.playing() ? DRV_PLAY : DRV_PAUSE);
++            m.write32(c.r[4], !disc_                 ? DRV_NODISC
++                              : gd_.seeking          ? DRV_BUSY
++                              : cd_audio.playing() ? DRV_PLAY
++                                                   : DRV_PAUSE);
+             m.write32(c.r[4] + 4, disc_ ? static_cast<std::uint32_t>(disc_->type()) : 0);
+             c.r[0] = GDC_OK;
+             break;
+@@ -568,6 +590,7 @@ void Bios::sys_gdrom(sh4::Ctx& c, ::dream::Memory& m) {
+             break;
+         case FN_READ_ABORT:
+             if (c.r[4] == gd_.last_request) {
++                gd_.seeking = false;
+                 gd_.read_remaining = 0;
+                 sys_.sched.cancel(gd_event_);
+                 gd_.status = GDC_OK;
+@@ -577,6 +600,7 @@ void Bios::sys_gdrom(sh4::Ctx& c, ::dream::Memory& m) {
+             }
+             break;
+         case FN_RESET:
++            gd_.seeking = false;
+             gd_.status = GDC_OK;
+             gd_.last_request = 0xFFFFFFFFu;
+             c.r[0] = GDC_OK;
+diff --git a/engine/runtime/tests/test_cdda.cpp b/engine/runtime/tests/test_cdda.cpp
+index 09f2405..8cf1857 100644
+--- a/engine/runtime/tests/test_cdda.cpp
++++ b/engine/runtime/tests/test_cdda.cpp
+@@ -161,7 +161,18 @@ TEST_CASE("cdda: the GD-ROM syscalls start, pause and report it, and a data read
+         return m.read32(kReply);
+     };
+     CHECK(drive() == 1);
+-    command(0x14, 2, 2, 15);
++    // While the pickup seeks the drive is busy, the command unfinished and nothing plays.
++    m.write32(kParams, 2);
++    m.write32(kParams + 4, 2);
++    m.write32(kParams + 8, 15);
++    const std::uint32_t play = call(0, 0x14, kParams);
++    call(2, 0, 0);
++    CHECK(drive() == 0);
++    CHECK(call(1, play, kReply) == 1);
++    CHECK_FALSE(bios.cd_audio.playing());
++    CHECK(call(0, 0x16, 0) == 0);  // one command at a time
++    c.cycles += 60'000'000;
++    CHECK(call(1, play, kReply) == 2);
+     CHECK(bios.cd_audio.playing());
+     CHECK(drive() == 3);
+     command(0x16, 0, 0, 0);
+-- 
+2.54.0 (Apple Git-157)
+

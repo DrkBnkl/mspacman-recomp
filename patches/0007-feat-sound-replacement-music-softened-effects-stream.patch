@@ -1,0 +1,796 @@
+From 2a5340c79ba9fe0ee00f7f2c3ab60b5290b9b8f7 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 09:29:30 +0100
+Subject: [PATCH 07/21] feat(sound): replacement music, softened effects
+ stream, separate levels
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |   4 +-
+ docs/engine-changes.md                        |   1 +
+ engine/runtime/CMakeLists.txt                 |   1 +
+ engine/runtime/boot/boot_main.cpp             |  33 ++++++
+ .../include/dream/runtime/aica/mixer.h        |  11 ++
+ .../include/dream/runtime/gdrom/cdda.h        |  30 +++++
+ .../runtime/include/dream/runtime/host_ext.h  |   4 +
+ engine/runtime/src/aica/mixer.cpp             |  39 ++++++-
+ engine/runtime/src/gdrom/cdda.cpp             |  47 ++++++++
+ engine/runtime/src/gdrom/track_file.cpp       | 105 ++++++++++++++++++
+ engine/runtime/tests/test_cdda.cpp            |  99 +++++++++++++++++
+ engine/runtime/tests/test_mixer.cpp           |  33 ++++++
+ include/dreamcomp/port.h                      |   9 ++
+ src/core.cpp                                  |  32 +++++-
+ src/frontend/menu_ui.cpp                      |  24 +++-
+ 15 files changed, 465 insertions(+), 7 deletions(-)
+ create mode 100644 engine/runtime/src/gdrom/track_file.cpp
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 085bdeb..b432a15 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -49,7 +49,7 @@ own shape (between 4:3 and `PortInfo::max_aspect`; bars only outside that range)
+ fullscreen rebuilds the render target at the new shape once the window has held it for 15 frames
+ (`Core::follow_window`, `HostControls::set_render_aspect`). There is no stretch or crop mode any
+ more. Older settings values read as: `4:3` -> original, any other ratio -> expanded.
+-| Sound | Master volume, Loud sounds (Original = the console's hard clipping / Softened = `--soft-clip`) | live |
++| Sound | Master volume, Music (new / original) and Music volume with `PortInfo::music_folder`, Sound effects (soft / original) and Effects volume with `PortInfo::effects_stream`, Loud sounds (Original = the console's hard clipping / Softened = `--soft-clip`) | live |
+ | Mods | Texture pack, Open texture folder, Dump textures, mods list (on/off, ▲▼ order, first wins), Open mods folder | next start |
+ 
+ Option rows copy RecompFrontend's radio rows: the name, then every choice in a row; the selected
+@@ -101,7 +101,7 @@ containers) in regions: launcher list; panel tab bar, rows, footer; dialog butto
+ 
+ ## Settings keys
+ 
+-`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `volume`, `clip`, `hud_fix`,
++`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `volume`, `music` (`new`/`original`), `music_volume`, `effects` (`soft`/`original`), `effects_volume`, `clip`, `hud_fix`,
+ `hud_layout`, `texture_pack`, `dump_textures`, `mods` (ARCHITECTURE.md § Settings).
+ 
+ ## How it is built
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index eb1befe..86c1486 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -111,6 +111,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | Upstream commit | Date pulled | Notes |
+ |---|---|---|
+ | `51a148c7bf9191fa8593e707c4996cf887076b33` | 2026-10-05 | Evaluated on Windows 11 / clang-cl 22 / Iris Xe: Soulcalibur (USA) reaches Character Select |
++| 2026-12-22 | `engine/runtime/src/gdrom/track_file.cpp`, `engine/runtime/src/gdrom/cdda.cpp`, `engine/runtime/include/dream/runtime/gdrom/cdda.h`, `engine/runtime/src/aica/mixer.cpp`, `engine/runtime/include/dream/runtime/aica/mixer.h`, `engine/runtime/boot/boot_main.cpp`, `engine/runtime/include/dream/runtime/host_ext.h`, tests | `--music-dir`: FLAC files in place of whole CD tracks (tag LOOPSTART), switchable while playing; `--effects-stream`/`--soft-effects`: a low pass and compressor on the one looped stream a title mixes its effects into; `--music-volume`, `--effects-volume`. All off by default | Ms. Pac-Man Maze Madness: new music, less piercing effects. Unit tests; first level recorded with and without | not offered yet |
+ 
+ ## Upstreamed
+ 
+diff --git a/engine/runtime/CMakeLists.txt b/engine/runtime/CMakeLists.txt
+index 9a9b763..407ee86 100644
+--- a/engine/runtime/CMakeLists.txt
++++ b/engine/runtime/CMakeLists.txt
+@@ -17,6 +17,7 @@ add_library(dream_runtime STATIC
+   src/pvr/core.cpp
+   src/system.cpp
+   src/gdrom/cdda.cpp
++  src/gdrom/track_file.cpp
+   src/gdrom/disc.cpp
+   src/gdrom/mod_disc.cpp
+   src/hle/flash.cpp
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 4cd7db0..2c39628 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -1613,6 +1613,12 @@ void usage(const char* argv0, std::FILE* out) {
+         "                         --mod providing a file wins; dreamcomp docs/MODS.md)\n"
+         "  --rumble N             controller rumble strength, 0 (off) to 100 percent (default)\n"
+         "  --volume N             master volume, 0 to 100 percent (default 100)\n"
++        "  --music-dir DIR        play DIR/trackNN.flac in place of the disc's CD tracks\n"
++        "  --original-music       keep the disc's music although --music-dir is given\n"
++        "  --music-volume N       level of the CD music, 0-100 (default 100)\n"
++        "  --effects-volume N     level of the effects stream, 0-100 (default 100)\n"
++        "  --effects-stream N     the title's effects are one looped stream that ends at sample N\n"
++        "  --soft-effects         play that stream quieter and softer\n"
+         "  --soft-clip            round loud peaks off instead of the console's hard clipping\n"
+         "  --texture-pack DIR     replace textures with DIR/**/*_<hash>.png (with --window;\n"
+         "                         dreamcomp docs/TEXTURE-PACKS.md)\n"
+@@ -1777,6 +1783,11 @@ int main(int argc, char** argv) {
+     std::vector<std::filesystem::path> mod_roots;
+     int rumble_percent = 100;  // --rumble N (dreamcomp): pad rumble strength, 0 = off
+     int volume_percent = 100;  // --volume N (dreamcomp): master output level
++    std::string music_dir;     // --music-dir DIR (dreamcomp): DIR/trackNN.flac replaces CD tracks
++    bool new_music = true;     // --original-music: leave them alone all the same
++    int music_percent = 100, effects_percent = 100;  // --music-volume, --effects-volume (dreamcomp)
++    bool soft_effects = false;           // --soft-effects (dreamcomp)
++    std::uint32_t effects_stream = 0;    // --effects-stream N: loop end of the title's effects stream
+     bool soft_clip = false;    // --soft-clip (dreamcomp): round loud peaks off instead of clipping
+     bool fullscreen = false;              // --fullscreen (dreamcomp); Alt+Enter toggles
+     bool interpolate_frames = false;      // --interpolate (dreamcomp): a blended frame between renders
+@@ -1914,6 +1925,18 @@ int main(int argc, char** argv) {
+             rumble_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
+         else if (!std::strcmp(argv[i], "--volume") && i + 1 < argc)
+             volume_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
++        else if (!std::strcmp(argv[i], "--music-dir") && i + 1 < argc)
++            music_dir = argv[++i];
++        else if (!std::strcmp(argv[i], "--original-music"))
++            new_music = false;
++        else if (!std::strcmp(argv[i], "--music-volume") && i + 1 < argc)
++            music_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
++        else if (!std::strcmp(argv[i], "--effects-volume") && i + 1 < argc)
++            effects_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
++        else if (!std::strcmp(argv[i], "--soft-effects"))
++            soft_effects = true;
++        else if (!std::strcmp(argv[i], "--effects-stream") && i + 1 < argc)
++            effects_stream = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+         else if (!std::strcmp(argv[i], "--soft-clip"))
+             soft_clip = true;
+         else if (!std::strcmp(argv[i], "--vmu") && i + 1 < argc)
+@@ -2524,6 +2547,10 @@ int main(int argc, char** argv) {
+                 volume_percent = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 100.0f + 0.5f);
+             };
+             hc.set_soft_clip = [&soft_clip](bool on) { soft_clip = on; };
++            hc.set_music_volume = [&music_percent](int p) { music_percent = std::clamp(p, 0, 100); };
++            hc.set_effects_volume = [&effects_percent](int p) { effects_percent = std::clamp(p, 0, 100); };
++            hc.set_new_music = [&new_music](bool on) { new_music = on; };
++            hc.set_soft_effects = [&soft_effects](bool on) { soft_effects = on; };
+         }
+         if (rumble_percent != 100)
+             std::printf("rumble: %d%%\n", rumble_percent);
+@@ -2731,6 +2758,12 @@ int main(int argc, char** argv) {
+     dream::aica::Aica aica(sys.sched, sys.holly, sys.memory);
+     aica.mixer.cdda = &bios.cd_audio;
+     aica.mixer.soft_clip = &soft_clip;
++    aica.mixer.soft_effects = &soft_effects;
++    aica.mixer.effects_loop_end = effects_stream;
++    aica.mixer.music_percent = &music_percent;
++    aica.mixer.effects_percent = &effects_percent;
++    if (!music_dir.empty())
++        bios.cd_audio.set_replacements(music_dir, &new_music);
+     sys.memory.map_mmio(dream::aica::Aica::kRegBase, dream::aica::Aica::kRegEnd, &aica);
+     // ARM7 program-counter histogram sampled once per 44.1 kHz tick (where the driver spends its
+     // time), and the optional recording.
+diff --git a/engine/runtime/include/dream/runtime/aica/mixer.h b/engine/runtime/include/dream/runtime/aica/mixer.h
+index e600849..34972c8 100644
+--- a/engine/runtime/include/dream/runtime/aica/mixer.h
++++ b/engine/runtime/include/dream/runtime/aica/mixer.h
+@@ -50,6 +50,14 @@ public:
+     // 16-bit clamp, peaks above -2.5 dBFS are rounded off smoothly, so a loud mix that clips
+     // (crackles) on the console sounds clean. Read every sample; owned by the launcher.
+     const bool* soft_clip = nullptr;
++    // Enhancement (dreamcomp), off unless pointed at a true flag: a title that mixes its effects in
++    // software and plays them as one looped stream can have just that stream softened -- quieter when loud,
++    // without the piercing top, peaks held back. The stream is known by its loop end (LEA).
++    const bool* soft_effects = nullptr;
++    // Levels of the CD audio and of that stream in percent, 100 when unset (dreamcomp).
++    const int* music_percent = nullptr;
++    const int* effects_percent = nullptr;
++    std::uint32_t effects_loop_end = 0;  // 0: no such stream
+     // CD audio on the two external inputs (dreamcomp); silence when unset. Not owned.
+     gdrom::CdAudio* cdda = nullptr;
+     unsigned active_channels() const noexcept;
+@@ -100,6 +108,9 @@ private:
+     std::uint8_t* aram_;
+     Channel* chans_;  // 64, allocated by the constructor
+     DspState dsp_{};
++    void soften_effects(SampleType& l, SampleType& r);
++    float fx_low_[2][2] = {};  // soften_effects(): two filter stages a side, and the level it follows
++    float fx_level_ = 0.0f;
+     void dsp_step();
+     void channels_init();
+     void channels_free();
+diff --git a/engine/runtime/include/dream/runtime/gdrom/cdda.h b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+index af550e2..0a717c3 100644
+--- a/engine/runtime/include/dream/runtime/gdrom/cdda.h
++++ b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+@@ -8,11 +8,28 @@
+ 
+ #include <array>
+ #include <cstdint>
++#include <filesystem>
++#include <memory>
+ 
+ #include "dream/runtime/gdrom/disc.h"
+ 
+ namespace dream::gdrom {
+ 
++// A FLAC file (16-bit stereo, 44.1 kHz) played in place of a CD track (dreamcomp). The tag LOOPSTART, a
++// sample position, is where a repeat goes back to; without it, to the beginning.
++class TrackFile {
++public:
++    TrackFile();
++    ~TrackFile();
++    bool open(const std::filesystem::path& file);
++    bool next(std::int16_t& left, std::int16_t& right);  // false at the end
++    bool rewind();                                       // to the loop start
++
++private:
++    struct Impl;
++    std::unique_ptr<Impl> p_;
++};
++
+ class CdAudio {
+ public:
+     static constexpr std::uint32_t kSamplesPerSector = 588;
+@@ -29,6 +46,12 @@ public:
+ 
+     void attach(Disc* disc) noexcept;
+ 
++    // Replacement music (dreamcomp): while `*use` is true, a track played whole comes from
++    // DIR/trackNN.flac if that exists. Switching `*use` during a track restarts it from the other
++    // source. The position the guest reads stays inside the real track.
++    void set_replacements(std::filesystem::path dir, const bool* use);
++    std::uint64_t replaced = 0;
++
+     // Tracks first..last inclusive. False (and silence) when either is missing or is data.
+     bool play_tracks(unsigned first, unsigned last, std::uint32_t repeat);
+     // Frame addresses, `end_fad` exclusive.
+@@ -60,6 +83,13 @@ private:
+ 
+     bool start(std::uint32_t lba, std::uint32_t end, std::uint32_t repeat);
+     const std::uint8_t* sector(std::uint32_t lba);
++    void choose_source();
++    bool replacements_on() const noexcept { return use_ && *use_; }
++
++    std::filesystem::path dir_;
++    const bool* use_ = nullptr;
++    bool chosen_on_ = false;
++    std::unique_ptr<TrackFile> file_;
+ 
+     Disc* disc_ = nullptr;
+     Status status_ = Status::None;
+diff --git a/engine/runtime/include/dream/runtime/host_ext.h b/engine/runtime/include/dream/runtime/host_ext.h
+index 8d6db42..077164c 100644
+--- a/engine/runtime/include/dream/runtime/host_ext.h
++++ b/engine/runtime/include/dream/runtime/host_ext.h
+@@ -96,6 +96,10 @@ struct HostControls {
+     std::function<bool()> fullscreen;
+     std::function<void(float)> set_volume;       // 0..1, master output level
+     std::function<void(bool)> set_soft_clip;     // the AICA output's soft limiter (enhancement)
++    std::function<void(bool)> set_new_music;     // CD track replacements on or off (--music-dir)
++    std::function<void(int)> set_music_volume;   // percent, CD audio only
++    std::function<void(int)> set_effects_volume; // percent, the title's effects stream only
++    std::function<void(bool)> set_soft_effects;  // the title's effects stream softened
+     // Live aspect (dreamcomp): the window's width / height in pixels, and a new shape for the
+     // render target (the widened view of an anamorphic title; 4/3 or less is the original). The
+     // target is rebuilt at the next vblank.
+diff --git a/engine/runtime/src/aica/mixer.cpp b/engine/runtime/src/aica/mixer.cpp
+index 16e520e..0d18450 100644
+--- a/engine/runtime/src/aica/mixer.cpp
++++ b/engine/runtime/src/aica/mixer.cpp
+@@ -876,6 +876,8 @@ void Mixer::reset() {
+     for (int i = 0; i < 64; ++i) chans_[i] = Channel{};
+     channels_init();
+     key_ons = key_offs = samples = nonzero_samples = 0;
++    std::memset(fx_low_, 0, sizeof fx_low_);
++    fx_level_ = 0.0f;
+ }
+ 
+ void Mixer::channel_reg_written(unsigned channel, unsigned reg, unsigned size) {
+@@ -1129,6 +1131,25 @@ void Mixer::dsp_step() {
+         st.MDEC_CT = st.RBL + 1;
+ }
+ 
++// Two gentle low passes in a row (about 12 dB an octave above 3.2 kHz), then a compressor both
++// sides share: above -26 dBFS three quarters of the excess goes, within 1 ms, back in 120 ms.
++void Mixer::soften_effects(SampleType& l, SampleType& r) {
++    constexpr float kPole = 0.366f;                                   // 1 - exp(-2 pi 3200 / 44100)
++    constexpr float kRise = 0.0224f, kFall = 0.00019f;                // 1 ms, 120 ms
++    constexpr float kThreshold = 1640.0f, kGain = 1.0f;
++    float in[2] = {static_cast<float>(l), static_cast<float>(r)};
++    for (int c = 0; c < 2; ++c) {
++        fx_low_[c][0] += kPole * (in[c] - fx_low_[c][0]);
++        fx_low_[c][1] += kPole * (fx_low_[c][0] - fx_low_[c][1]);
++        in[c] = fx_low_[c][1];
++    }
++    const float level = std::max(std::fabs(in[0]), std::fabs(in[1]));
++    fx_level_ += (level > fx_level_ ? kRise : kFall) * (level - fx_level_);
++    const float gain = kGain * (fx_level_ > kThreshold ? std::pow(fx_level_ / kThreshold, -0.75f) : 1.0f);
++    l = static_cast<SampleType>(in[0] * gain);
++    r = static_cast<SampleType>(in[1] * gain);
++}
++
+ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
+     ++samples;
+     if (probe().on(samples - 1)) {
+@@ -1144,13 +1165,23 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
+         std::memcpy(shadow, regs_, sizeof shadow);
+         have = true;
+     }
+-    SampleType mixl = 0, mixr = 0;
++    SampleType mixl = 0, mixr = 0, fxl = 0, fxr = 0;
+     std::memset(dsp_.MIXS, 0, sizeof dsp_.MIXS);
+     // A disabled channel contributes exactly zero (step_channel's early-out); skipping it saves
+     // 64 scattered calls per sample when few voices play (dreamcomp; perf study section 6.4).
+     for (int i = 0; i < 64; ++i)
+-        if (chans_[i].enabled)
+-            chans_[i].step_mix(mixl, mixr);
++        if (chans_[i].enabled) {
++            const bool effects = effects_loop_end && chans_[i].ccd->LPCTL && chans_[i].loop.LEA == effects_loop_end;
++            chans_[i].step_mix(effects ? fxl : mixl, effects ? fxr : mixr);
++        }
++    if (soft_effects && *soft_effects)
++        soften_effects(fxl, fxr);
++    if (effects_percent && *effects_percent != 100) {
++        fxl = fxl * *effects_percent / 100;
++        fxr = fxr * *effects_percent / 100;
++    }
++    mixl += fxl;
++    mixr += fxr;
+     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
+     const DspOutVol* out_vol = reinterpret_cast<const DspOutVol*>(regs_ + 0x2000);
+     // CD audio arrives on the DSP's two external inputs, and goes to the output through the
+@@ -1158,6 +1189,8 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
+     std::int16_t cd[2] = {0, 0};
+     if (cdda)
+         cdda->sample(cd[0], cd[1]);
++    if (music_percent && *music_percent != 100)
++        for (auto& c : cd) c = static_cast<std::int16_t>(c * *music_percent / 100);
+     dsp->EXTS[0] = static_cast<u16>(cd[0]);
+     dsp->EXTS[1] = static_cast<u16>(cd[1]);
+     dsp_step();
+diff --git a/engine/runtime/src/gdrom/cdda.cpp b/engine/runtime/src/gdrom/cdda.cpp
+index a99a01f..020b25b 100644
+--- a/engine/runtime/src/gdrom/cdda.cpp
++++ b/engine/runtime/src/gdrom/cdda.cpp
+@@ -1,6 +1,8 @@
+ #include "dream/runtime/gdrom/cdda.h"
+ 
++#include <cstdio>
+ #include <cstring>
++#include <utility>
+ 
+ namespace dream::gdrom {
+ 
+@@ -30,9 +32,30 @@ bool CdAudio::start(std::uint32_t lba, std::uint32_t end, std::uint32_t repeat)
+     current_ = nullptr;
+     status_ = Status::Playing;
+     ++plays;
++    choose_source();
+     return true;
+ }
+ 
++void CdAudio::set_replacements(std::filesystem::path dir, const bool* use) {
++    dir_ = std::move(dir);
++    use_ = use;
++}
++
++void CdAudio::choose_source() {
++    file_.reset();
++    chosen_on_ = replacements_on();
++    const Track* t = chosen_on_ && disc_ ? disc_->track_for(start_) : nullptr;
++    if (!t || t->lba != start_ || t->end_lba() != end_)
++        return;
++    char name[32];
++    std::snprintf(name, sizeof name, "track%02u.flac", t->number);
++    auto f = std::make_unique<TrackFile>();
++    if (f->open(dir_ / name)) {
++        file_ = std::move(f);
++        ++replaced;
++    }
++}
++
+ bool CdAudio::play_tracks(unsigned first, unsigned last, std::uint32_t repeat) {
+     const Track* a = find_track(disc_, first);
+     const Track* b = find_track(disc_, last);
+@@ -113,6 +136,30 @@ void CdAudio::sample(std::int16_t& left, std::int16_t& right) {
+     left = right = 0;
+     if (status_ != Status::Playing)
+         return;
++    if (chosen_on_ != replacements_on()) {
++        lba_ = start_;
++        frame_ = 0;
++        current_ = nullptr;
++        choose_source();
++    }
++    if (file_) {
++        if (!file_->next(left, right)) {
++            if (repeat_ == 0 || !file_->rewind() || !file_->next(left, right)) {
++                lba_ = end_;
++                status_ = Status::Finished;
++                return;
++            }
++            if (repeat_ < kEndless)
++                --repeat_;
++        }
++        // The guest sees a position that keeps moving within the track.
++        if (++frame_ == kSamplesPerSector) {
++            frame_ = 0;
++            if (++lba_ >= end_)
++                lba_ = start_;
++        }
++        return;
++    }
+     if (!current_)
+         current_ = sector(lba_);
+     const std::uint8_t* s = current_ + frame_ * 4;
+diff --git a/engine/runtime/src/gdrom/track_file.cpp b/engine/runtime/src/gdrom/track_file.cpp
+new file mode 100644
+index 0000000..4271bf7
+--- /dev/null
++++ b/engine/runtime/src/gdrom/track_file.cpp
+@@ -0,0 +1,105 @@
++// CD track replacements from FLAC files (dreamcomp), decoded with the dr_flac that libchdr brings.
++#include <array>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++
++#include "dream/runtime/gdrom/cdda.h"
++
++#if defined(__clang__) || defined(__GNUC__)
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wunused-function"
++#pragma GCC diagnostic ignored "-Wsign-conversion"
++#pragma GCC diagnostic ignored "-Wconversion"
++#pragma GCC diagnostic ignored "-Wold-style-cast"
++#endif
++// Private to this file: libchdr compiles its own copy.
++#define DRFLAC_API static
++#define DRFLAC_PRIVATE static
++#define DR_FLAC_NO_STDIO
++#define DR_FLAC_IMPLEMENTATION
++#include "dr_libs/dr_flac.h"
++#if defined(__clang__) || defined(__GNUC__)
++#pragma GCC diagnostic pop
++#endif
++
++namespace dream::gdrom {
++
++struct TrackFile::Impl {
++    std::ifstream in;
++    drflac* flac = nullptr;
++    std::uint64_t loop = 0;
++    std::array<std::int16_t, 2 * 1024> buffer{};
++    std::uint32_t at = 0, count = 0;
++
++    ~Impl() {
++        if (flac)
++            drflac_close(flac);
++    }
++    static size_t read(void* u, void* out, size_t n) {
++        auto& in = static_cast<Impl*>(u)->in;
++        in.clear();
++        in.read(static_cast<char*>(out), static_cast<std::streamsize>(n));
++        return static_cast<size_t>(in.gcount());
++    }
++    static drflac_bool32 seek(void* u, int offset, drflac_seek_origin origin) {
++        auto& in = static_cast<Impl*>(u)->in;
++        in.clear();
++        in.seekg(offset, origin == DRFLAC_SEEK_SET   ? std::ios::beg
++                         : origin == DRFLAC_SEEK_CUR ? std::ios::cur
++                                                     : std::ios::end);
++        return in.good() ? DRFLAC_TRUE : DRFLAC_FALSE;
++    }
++    static drflac_bool32 tell(void* u, drflac_int64* pos) {
++        *pos = static_cast<drflac_int64>(static_cast<Impl*>(u)->in.tellg());
++        return DRFLAC_TRUE;
++    }
++    static void meta(void* u, drflac_metadata* m) {
++        if (m->type != DRFLAC_METADATA_BLOCK_TYPE_VORBIS_COMMENT)
++            return;
++        drflac_vorbis_comment_iterator it;
++        drflac_init_vorbis_comment_iterator(&it, m->data.vorbis_comment.commentCount,
++                                            m->data.vorbis_comment.pComments);
++        drflac_uint32 n = 0;
++        while (const char* c = drflac_next_vorbis_comment(&it, &n)) {
++            const std::string s(c, n);
++            if (s.rfind("LOOPSTART=", 0) == 0)
++                static_cast<Impl*>(u)->loop = std::strtoull(s.c_str() + 10, nullptr, 10);
++        }
++    }
++};
++
++TrackFile::TrackFile() = default;
++TrackFile::~TrackFile() = default;
++
++bool TrackFile::open(const std::filesystem::path& file) {
++    p_ = std::make_unique<Impl>();
++    p_->in.open(file, std::ios::binary);
++    if (!p_->in)
++        return false;
++    p_->flac = drflac_open_with_metadata(&Impl::read, &Impl::seek, &Impl::tell, &Impl::meta, p_.get(), nullptr);
++    const drflac* f = p_->flac;
++    return f && f->channels == 2 && f->sampleRate == 44100 && f->bitsPerSample == 16 &&
++           (f->totalPCMFrameCount == 0 || p_->loop < f->totalPCMFrameCount);
++}
++
++bool TrackFile::next(std::int16_t& left, std::int16_t& right) {
++    if (p_->at == p_->count) {
++        p_->at = 0;
++        p_->count = static_cast<std::uint32_t>(
++            drflac_read_pcm_frames_s16(p_->flac, p_->buffer.size() / 2, p_->buffer.data()));
++        if (p_->count == 0)
++            return false;
++    }
++    left = p_->buffer[2 * p_->at];
++    right = p_->buffer[2 * p_->at + 1];
++    ++p_->at;
++    return true;
++}
++
++bool TrackFile::rewind() {
++    p_->at = p_->count = 0;
++    return drflac_seek_to_pcm_frame(p_->flac, p_->loop) == DRFLAC_TRUE;
++}
++
++}  // namespace dream::gdrom
+diff --git a/engine/runtime/tests/test_cdda.cpp b/engine/runtime/tests/test_cdda.cpp
+index 8cf1857..d2a37b2 100644
+--- a/engine/runtime/tests/test_cdda.cpp
++++ b/engine/runtime/tests/test_cdda.cpp
+@@ -3,6 +3,10 @@
+ // sector in the left channel and its place in the sector in the right one.
+ #include <cstdint>
+ #include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <vector>
+ 
+ #include "dream/runtime/aica/aica.h"
+ #include "dream/runtime/gdrom/cdda.h"
+@@ -208,3 +212,98 @@ TEST_CASE("cdda: the AICA mixes it through output volumes 16 and 17") {
+     CHECK(r > 150);
+     CHECK(r <= 199);
+ }
++
++namespace {
++// A minimal FLAC stream: 16-bit stereo at 44.1 kHz, `blocks` frames of 4096 samples, each constant:
++// block b holds 100 + b on the left and -(100 + b) on the right. LOOPSTART as a tag when not 0.
++std::vector<std::uint8_t> tiny_flac(unsigned blocks, unsigned loop) {
++    std::vector<std::uint8_t> o{'f', 'L', 'a', 'C'};
++    auto be = [&](std::uint64_t v, int n) {
++        for (int i = n - 1; i >= 0; --i) o.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
++    };
++    auto le32 = [&](std::uint32_t v) {
++        for (int i = 0; i < 4; ++i) o.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
++    };
++    const std::string tag = "LOOPSTART=" + std::to_string(loop);
++    be(0x00, 1), be(34, 3), be(4096, 2), be(4096, 2), be(0, 3), be(0, 3);
++    be((std::uint64_t{44100} << 44) | (std::uint64_t{1} << 41) | (std::uint64_t{15} << 36) | (blocks * 4096u), 8);
++    be(0, 8), be(0, 8);
++    be(0x84, 1), be(4 + 4 + (loop ? 4 + tag.size() : 0), 3), le32(0), le32(loop ? 1 : 0);
++    if (loop) {
++        le32(static_cast<std::uint32_t>(tag.size()));
++        o.insert(o.end(), tag.begin(), tag.end());
++    }
++    for (unsigned b = 0; b < blocks; ++b) {
++        const std::size_t at = o.size();
++        be(0xFFF8, 2), be(0xC9, 1), be(0x18, 1), be(b, 1);  // 4096 samples, 44.1 kHz, 2 channels, 16 bits
++        std::uint8_t c8 = 0;
++        for (std::size_t i = at; i < o.size(); ++i) {
++            c8 ^= o[i];
++            for (int k = 0; k < 8; ++k) c8 = static_cast<std::uint8_t>((c8 << 1) ^ (c8 & 0x80 ? 0x07 : 0));
++        }
++        o.push_back(c8);
++        const int v = 100 + static_cast<int>(b);
++        be(0, 1), be(static_cast<std::uint16_t>(v), 2), be(0, 1), be(static_cast<std::uint16_t>(-v), 2);
++        std::uint16_t c16 = 0;
++        for (std::size_t i = at; i < o.size(); ++i) {
++            c16 = static_cast<std::uint16_t>(c16 ^ (o[i] << 8));
++            for (int k = 0; k < 8; ++k) c16 = static_cast<std::uint16_t>((c16 << 1) ^ (c16 & 0x8000 ? 0x8005 : 0));
++        }
++        be(c16, 2);
++    }
++    return o;
++}
++}  // namespace
++
++TEST_CASE("cdda: a FLAC file replaces a whole track, loops and can be switched off") {
++    const auto dir = std::filesystem::temp_directory_path() / "dream_cdda_replacement";
++    std::filesystem::create_directories(dir);
++    const auto write = [&](unsigned blocks, unsigned loop) {
++        const auto v = tiny_flac(blocks, loop);
++        std::ofstream(dir / "track02.flac", std::ios::binary)
++            .write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(v.size()));
++    };
++    FakeDisc disc;
++    CdAudio cd;
++    cd.attach(&disc);
++    bool use = true;
++    cd.set_replacements(dir, &use);
++    std::int16_t l = 0, r = 0;
++    const auto skip = [&](unsigned n) {
++        for (unsigned i = 0; i < n; ++i) cd.sample(l, r);
++    };
++    // Three blocks, the loop starting at the second.
++    write(3, 4096);
++    REQUIRE(cd.play_tracks(2, 2, CdAudio::kEndless));
++    CHECK(cd.replaced == 1);
++    skip(1);
++    CHECK(l == 100);
++    CHECK(r == -100);
++    skip(3 * 4096 - 1);
++    CHECK(l == 102);
++    skip(1);
++    CHECK(l == 101);
++    skip(2 * 4096);
++    CHECK(l == 101);
++    CHECK(cd.playing());
++    // Switched off while playing: the disc's own track, from its start.
++    use = false;
++    skip(1);
++    CHECK(l != 101);
++    CHECK(cd.position_lba() == disc.tracks()[1].lba);
++    use = true;
++    skip(1);
++    CHECK(l == 100);
++    // Without a repeat it ends with the file.
++    REQUIRE(cd.play_tracks(2, 2, 0));
++    skip(3 * 4096);
++    CHECK(cd.playing());
++    skip(1);
++    CHECK(cd.status() == CdAudio::Status::Finished);
++    // No file for it, or only part of the track asked for: the disc.
++    std::filesystem::remove(dir / "track02.flac");
++    cd.replaced = 0;
++    REQUIRE(cd.play_tracks(2, 2, 0));
++    CHECK(cd.replaced == 0);
++    std::filesystem::remove_all(dir);
++}
+diff --git a/engine/runtime/tests/test_mixer.cpp b/engine/runtime/tests/test_mixer.cpp
+index d269d4f..4c38b48 100644
+--- a/engine/runtime/tests/test_mixer.cpp
++++ b/engine/runtime/tests/test_mixer.cpp
+@@ -1,6 +1,7 @@
+ // AICA sound generation (WP2.5 second half): a looping 16-bit PCM channel keyed on through the
+ // registers produces output that follows the envelope, a noise channel produces output, the DSP
+ // idles on an empty programme, and the mix is deterministic.
++#include <algorithm>
+ #include <cstdint>
+ #include <cstdlib>
+ 
+@@ -120,3 +121,35 @@ TEST_CASE("mixer: identical inputs give identical output") {
+         REQUIRE(a.aica.last_left == b.aica.last_left);
+     }
+ }
++
++TEST_CASE("mixer: only the effects stream is softened, and its level is its own") {
++    // Peak of the last 2000 of 6000 samples of a looped square wave of `period` samples.
++    const auto peak = [](unsigned period, std::uint32_t stream, bool soft, int percent) {
++        Rig r;
++        for (unsigned at = 0; at < 2048; at += period) r.square_wave(0x1000 + 2 * at, period, 8000);
++        r.program_channel(0x1000, 2048);
++        r.aica.mixer.effects_loop_end = stream;
++        r.aica.mixer.soft_effects = &soft;
++        r.aica.mixer.effects_percent = &percent;
++        r.key_on();
++        int top = 0;
++        for (int i = 0; i < 6000; ++i) {
++            std::int16_t l, rr;
++            r.aica.mixer.sample(l, rr);
++            if (i >= 4000)
++                top = std::max(top, std::abs(static_cast<int>(l)));
++        }
++        return top;
++    };
++    const int plain = peak(128, 0, false, 100);
++    CHECK(plain > 3000);
++    CHECK(peak(128, 0, true, 50) == plain);     // no such stream: nothing changes
++    CHECK(peak(128, 1024, true, 50) == plain);  // another stream: nothing changes
++    CHECK(peak(128, 2048, false, 100) == plain);
++    CHECK(std::abs(peak(128, 2048, false, 50) - plain / 2) <= 1);
++    CHECK(peak(128, 2048, false, 0) == 0);
++    const int low = peak(128, 2048, true, 100), high = peak(4, 2048, true, 100);  // 345 Hz, 11 kHz
++    CHECK(low < plain * 6 / 10);
++    CHECK(low > plain / 10);
++    CHECK(high < low / 2);
++}
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index a452833..6d728a4 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -67,6 +67,15 @@ struct PortInfo {
+     };
+     HudRule hud;
+ 
++    // New music for the disc's CD tracks: the name of a folder with trackNN.flac files (tag LOOPSTART:
++    // the sample a repeat goes back to), looked for next to the program, then next to its settings.
++    // Null: none. The player switches with the setting `music` (new / original).
++    const char* music_folder = nullptr;
++    const char* music_name = "New";  // what the menu calls it
++    // A game that mixes its sound effects in software and plays them as one looped AICA stream:
++    // the loop end (LEA) that tells it from other streams. 0: none. Setting `effects` (soft / original).
++    unsigned effects_stream = 0;
++
+     // Anything else the port wants each vblank (cheats, debug overlays...).
+     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
+     // Once, before the first guest instruction.
+diff --git a/src/core.cpp b/src/core.cpp
+index b37cc29..187d493 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -129,6 +129,28 @@ void add_input_and_mod_flags(std::vector<std::string>& args,
+         args.push_back("--volume");
+         args.push_back(std::to_string(std::clamp(g_settings.get_int("volume", 100), 0, 100)));
+     }
++    if (g_port && g_port->music_folder && !has_flag(args, "--music-dir")) {
++        std::error_code ec;
++        for (const auto& base : {exe_dir(args[0]), config_dir})
++            if (std::filesystem::is_directory(base / g_port->music_folder, ec)) {
++                args.push_back("--music-dir");
++                args.push_back((base / g_port->music_folder).string());
++                break;
++            }
++    }
++    if (!has_flag(args, "--original-music") && g_settings.get("music", "new") == "original")
++        args.push_back("--original-music");
++    if (g_port && g_port->effects_stream && !has_flag(args, "--effects-stream")) {
++        args.push_back("--effects-stream");
++        args.push_back(std::to_string(g_port->effects_stream));
++        if (g_settings.get("effects", "soft") == "soft")
++            args.push_back("--soft-effects");
++    }
++    for (const auto& [flag, key] : {std::pair{"--music-volume", "music_volume"}, {"--effects-volume", "effects_volume"}})
++        if (!has_flag(args, flag) && g_settings.get_int(key, 100) != 100) {
++            args.push_back(flag);
++            args.push_back(std::to_string(std::clamp(g_settings.get_int(key, 100), 0, 100)));
++        }
+     if (!has_flag(args, "--soft-clip") && g_settings.get("clip", "hard") == "soft")
+         args.push_back("--soft-clip");
+     if (has_flag(args, "--mod"))
+@@ -293,7 +315,7 @@ public:
+             const std::string key = kv.substr(0, eq);
+             if (eq != std::string::npos &&
+                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
+-                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
++                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" || key == "music" || key == "effects" || key == "music_volume" || key == "effects_volume" ||
+                  key == "fps" || key == "frame_timing" || key == "latency"))
+                 g_settings.set(key, kv.substr(eq + 1));
+         }
+@@ -796,6 +818,14 @@ public:
+                           100.0f);
+         if (hc.set_soft_clip)
+             hc.set_soft_clip(g_settings.get("clip", "hard") == "soft");
++        if (hc.set_music_volume)
++            hc.set_music_volume(g_settings.get_int("music_volume", 100));
++        if (hc.set_effects_volume)
++            hc.set_effects_volume(g_settings.get_int("effects_volume", 100));
++        if (hc.set_new_music)
++            hc.set_new_music(g_settings.get("music", "new") != "original");
++        if (hc.set_soft_effects)
++            hc.set_soft_effects(g_settings.get("effects", "soft") == "soft");
+         // Resolution: the render target is rebuilt at the next vblank (no restart).
+         if (hc.set_render_scale)
+             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", kDefaultScale), 1, kMaxScale)));
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 6de406a..9c44264 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -986,6 +986,24 @@ std::string MenuUi::tab_sound() {
+     std::string s = row_slider("volume", "Master volume",
+                                std::clamp(draft_.get_int("volume", 100), 0, 100),
+                                "The level of everything the game plays.", true);
++    if (cfg_.port && cfg_.port->music_folder)
++        s += row_radio("music", "Music", {{"new", cfg_.port->music_name}, {"original", "Original"}},
++                       draft_.get("music", "new"),
++                       "Newly arranged music, or the tracks on the disc. A change starts the current "
++                       "piece again.",
++                       true) +
++             row_slider("music_volume", "Music volume",
++                        std::clamp(draft_.get_int("music_volume", 100), 0, 100),
++                        "The level of the music alone.", true);
++    if (cfg_.port && cfg_.port->effects_stream)
++        s += row_radio("effects", "Sound effects", {{"soft", "Soft"}, {"original", "Original"}},
++                       draft_.get("effects", "soft"),
++                       "<b>Soft</b> plays the effects quieter, rounder and without sharp peaks. Films "
++                       "keep their sound.",
++                       true) +
++             row_slider("effects_volume", "Effects volume",
++                        std::clamp(draft_.get_int("effects_volume", 100), 0, 100),
++                        "The level of the sound effects alone.", true);
+     s += row_radio("clip", "Loud sounds", {{"hard", "Original"}, {"soft", "Softened"}},
+                    draft_.get("clip", "hard"),
+                    "<b>Original</b> is the console's own output: its mix is loud, and the loudest "
+@@ -1209,10 +1227,14 @@ void MenuUi::adjust(const std::string& key, int step) {
+                                          draft_.get("frame_timing", "display"), step));
+     } else if (key == "latency") {
+         draft_.set("latency", cycle({{"standard", ""}, {"low", ""}}, draft_.get("latency", "standard"), step));
++    } else if (key == "music") {
++        draft_.set("music", cycle({{"new", ""}, {"original", ""}}, draft_.get("music", "new"), step));
++    } else if (key == "effects") {
++        draft_.set("effects", cycle({{"soft", ""}, {"original", ""}}, draft_.get("effects", "soft"), step));
+     } else if (key == "hud_layout") {
+         draft_.set("hud_layout",
+                    cycle({{"edges", ""}, {"center", ""}}, draft_.get("hud_layout", "edges"), step));
+-    } else if (key == "rumble" || key == "volume") {
++    } else if (key == "rumble" || key == "volume" || key == "music_volume" || key == "effects_volume") {
+         const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 100);
+         draft_.set(key, std::to_string(v));
+     }
+-- 
+2.54.0 (Apple Git-157)
+

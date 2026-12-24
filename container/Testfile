@@ -1,0 +1,4 @@
+# x86-64-Laufumgebung zum Pruefen der Deck-Version auf dem Mac (Rosetta, Software-Vulkan).
+FROM debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb xauth openbox x11-utils \
+    libx11-6 libxext6 libxcursor1 libxi6 libxfixes3 libxrandr2 libxss1 libxkbcommon0 libxkbcommon-x11-0 && rm -rf /var/lib/apt/lists/*

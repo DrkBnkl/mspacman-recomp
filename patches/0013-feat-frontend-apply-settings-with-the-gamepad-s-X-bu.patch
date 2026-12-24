@@ -1,0 +1,88 @@
+From 901d7b6ccdbd372dee5560b5d8214ceb37c8b3f3 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:27:08 +0100
+Subject: [PATCH 13/21] feat(frontend): apply settings with the gamepad's X
+ button
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md         |  1 +
+ src/frontend/menu_ui.cpp | 11 ++++++++++-
+ src/frontend/menu_ui.h   |  1 +
+ 3 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index e0bdc7e..5b4166a 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -94,6 +94,7 @@ the Controls tab covers everything it did.
+ | Activate | Enter / Space | A | click |
+ | Close / back / cancel | Esc / Backspace | B (in game also Select) | × |
+ | Tabs | Q / E | LB / RB | click |
++| Apply | Enter on the button | X from any row, or down past the last row and A | click |
+ | Start Game (launcher) | — | Start | — |
+ 
+ Focus moves by the frontend's own spatial search (RmlUi's `nav: auto` does not cross scroll
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 8bf39cd..0e3e3b5 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -31,11 +31,13 @@ constexpr int kTabCount = 5;
+ // Xbox-style face buttons, whatever the pad.
+ constexpr const char* kGlyphA = "\xE2\x86\xA7";      // U+21A7
+ constexpr const char* kGlyphB = "\xE2\x86\xA6";      // U+21A6
++constexpr const char* kGlyphX = "\xE2\x86\xA4";      // U+21A4
+ constexpr const char* kGlyphLB = "\xE2\x86\x98";     // U+2198
+ constexpr const char* kGlyphRB = "\xE2\x86\x99";     // U+2199
+ // PlayStation's (dreamcomp): Cross, Circle, L1, R1
+ constexpr const char* kGlyphCross = "\xE2\x87\xA3";   // U+21E3
+ constexpr const char* kGlyphCircle = "\xE2\x87\xA2";  // U+21E2
++constexpr const char* kGlyphSquare = "\xE2\x87\xA0";  // U+21E0
+ constexpr const char* kGlyphL1 = "\xE2\x86\xB0";      // U+21B0
+ constexpr const char* kGlyphR1 = "\xE2\x86\xB1";      // U+21B1
+ constexpr const char* kGlyphEnter = "\xE2\x90\xAE";  // U+242E
+@@ -1110,7 +1112,8 @@ std::string MenuUi::page_panel() {
+          "id=\"pdesc-note\"></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
+     if (has_pad())
+         s += glyph(glyph_a()) + hint("Select") + glyph(glyph_b()) + hint("Close") +
+-             glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs");
++             glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs") +
++             (tab_has_settings(tab_) ? glyph(glyph_x()) + hint("Apply") : std::string());
+     else
+         s += glyph(kGlyphEnter) + hint("Select") + glyph(kGlyphEsc) + hint("Close") +
+              keycap("Q") + keycap("E") + hint("Tabs");
+@@ -1636,6 +1639,7 @@ void MenuUi::navigate(Rml::Element* focus, Rml::Input::KeyIdentifier key) {
+ 
+ const char* MenuUi::glyph_a() const { return ps_glyphs() ? kGlyphCross : kGlyphA; }
+ const char* MenuUi::glyph_b() const { return ps_glyphs() ? kGlyphCircle : kGlyphB; }
++const char* MenuUi::glyph_x() const { return ps_glyphs() ? kGlyphSquare : kGlyphX; }
+ const char* MenuUi::glyph_lb() const { return ps_glyphs() ? kGlyphL1 : kGlyphLB; }
+ const char* MenuUi::glyph_rb() const { return ps_glyphs() ? kGlyphR1 : kGlyphRB; }
+ 
+@@ -1738,6 +1742,11 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: pad_dir(Rml::Input::KI_RIGHT); break;
+         case SDL_GAMEPAD_BUTTON_SOUTH: key(Rml::Input::KI_RETURN); break;
+         case SDL_GAMEPAD_BUTTON_EAST: back(); break;
++        case SDL_GAMEPAD_BUTTON_WEST:
++            // The Apply button, from any row of a tab that has one.
++            if (panel_ && !modal_open_ && tab_has_settings(tab_))
++                apply();
++            break;
+         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: set_tab(tab_ - 1); break;
+         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: set_tab(tab_ + 1); break;
+         case SDL_GAMEPAD_BUTTON_START:
+diff --git a/src/frontend/menu_ui.h b/src/frontend/menu_ui.h
+index 09b45a9..e7a9eea 100644
+--- a/src/frontend/menu_ui.h
++++ b/src/frontend/menu_ui.h
+@@ -210,6 +210,7 @@ private:
+     bool ps_glyphs() const { return cfg_.playstation || ps_pad_; }
+     const char* glyph_a() const;
+     const char* glyph_b() const;
++    const char* glyph_x() const;
+     const char* glyph_lb() const;
+     const char* glyph_rb() const;
+     struct Capture {
+-- 
+2.54.0 (Apple Git-157)
+

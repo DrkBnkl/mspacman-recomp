@@ -1,0 +1,65 @@
+From 9eaf7992c23223034004862c6c030c166135e078 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 10:28:34 +0100
+Subject: [PATCH 10/21] feat(frontend): on/off rows for a port's cheats
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md         |  2 +-
+ include/dreamcomp/port.h | 10 ++++++++++
+ src/frontend/menu_ui.cpp |  5 +++++
+ 3 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index d100712..426d27a 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -39,7 +39,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ 
+ | Tab | Rows | Applies in game |
+ |---|---|---|
+-| General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), About (credits; opens the read-me) | rumble live; frame rate next start |
++| General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), the port's cheats (`PortInfo::cheats`; off by default, live), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+ | Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 6f4d375..aec7ee3 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -79,6 +79,16 @@ struct PortInfo {
+     // the loop end (LEA) that tells it from other streams. 0: none. Setting `effects` (soft / original).
+     unsigned effects_stream = 0;
+ 
++    // Cheats the port offers: on/off rows in the menu's General tab, all off by default. The port
++    // reads the settings (`key`) in on_vblank and does the rest.
++    struct Cheat {
++        const char* key;   // the setting, e.g. "cheat_lives"
++        const char* name;  // in the menu
++        const char* help;
++    };
++    const Cheat* cheats = nullptr;
++    unsigned cheat_count = 0;
++
+     // Anything else the port wants each vblank (cheats, debug overlays...).
+     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
+     // Once, before the first guest instruction.
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 78f7d87..ae65d05 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -689,6 +689,11 @@ std::string MenuUi::tab_general() {
+                    "<b>Exact 59.94 Hz</b> keeps the console's timing; a 60 Hz screen then shows "
+                    "one frame twice about every 17 seconds.",
+                    false);
++    if (cfg_.port && cfg_.port->cheats)
++        for (unsigned i = 0; i < cfg_.port->cheat_count; ++i) {
++            const auto& c = cfg_.port->cheats[i];
++            s += row_onoff(c.key, c.name, draft_.get_bool(c.key, false), c.help, true);
++        }
+     if (cfg_.can_open_external)
+         s += row_button("r-about", "readme", "About", "Read me", kAboutText);
+     return s;
+-- 
+2.54.0 (Apple Git-157)
+

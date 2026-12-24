@@ -1,0 +1,236 @@
+From 3df7d68585810c70ee639d9fb5b0a81eb7462312 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 10:14:57 +0100
+Subject: [PATCH 09/21] feat: tiled fades, black sides beside fitted pictures,
+ scanline setting
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md         |  2 +-
+ include/dreamcomp/port.h |  3 +++
+ src/core.cpp             |  2 ++
+ src/frontend/menu_ui.cpp | 10 +++++++
+ src/hud.cpp              | 58 +++++++++++++++++++++++++++++++++++++---
+ src/tests/test_hud.cpp   | 39 +++++++++++++++++++++++++++
+ 6 files changed, 110 insertions(+), 4 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index b432a15..d100712 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -41,7 +41,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
+ |---|---|---|
+ | General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), About (credits; opens the read-me) | rumble live; frame rate next start |
+ | Controls | RecompFrontend's layout, below | bindings: at once |
+-| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
++| Graphics | Resolution 1–8×, Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Scanlines (Off / Light / Medium / Strong; live), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+ 
+ **Aspect ratio.** `aspect = original`: the console's 4:3 picture, black bars when the window is
+ wider or taller, never stretched. `aspect = expanded`: the game's view is widened to the window's
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 6d728a4..6f4d375 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -64,6 +64,9 @@ struct PortInfo {
+         // An opaque textured quad covering the whole screen (a film, a loading picture) keeps its
+         // 4:3 shape, centred, instead of being stretched to the widened picture.
+         bool fit_pictures = false;
++        // A blended fade or flash that the game draws as several tiles covering the screen fills
++        // the widened picture, like one drawn as a single quad.
++        bool tiled_fades = false;
+     };
+     HudRule hud;
+ 
+diff --git a/src/core.cpp b/src/core.cpp
+index 187d493..39a2e32 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -865,6 +865,8 @@ private:
+         o.fit = dream::render::vk::PresentOptions::Fit::Letterbox;
+         // The render target already has the picture's shape: show it as is.
+         o.display_aspect = 0.0f;
++        const std::string lines = g_settings.get("scanlines", "off");
++        o.scanlines = lines == "light" ? 0.3f : lines == "medium" ? 0.5f : lines == "strong" ? 0.75f : 0.0f;
+ #endif
+     }
+ 
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 9c44264..78f7d87 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -955,6 +955,13 @@ std::string MenuUi::tab_graphics() {
+                        draft_.get_bool("fullscreen", false) ? "true" : "false",
+                        "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
+                        true);
++    s += row_radio("scanlines", "Scanlines",
++                   {{"off", "Off"}, {"light", "Light"}, {"medium", "Medium"}, {"strong", "Strong"}},
++                   draft_.get("scanlines", "off"),
++                   "Dark gaps between the picture's lines, as on an old television or arcade "
++                   "monitor. The lines stay even at every window size; this menu is "
++                   "drawn without them.",
++                   true);
+ #ifdef _WIN32
+     s += row_radio("latency", "Latency", {{"standard", "Standard"}, {"low", "Low"}},
+                    draft_.get("latency", "standard") == "low" ? "low" : "standard",
+@@ -1225,6 +1232,9 @@ void MenuUi::adjust(const std::string& key, int step) {
+     } else if (key == "frame_timing") {
+         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
+                                          draft_.get("frame_timing", "display"), step));
++    } else if (key == "scanlines") {
++        draft_.set("scanlines", cycle({{"off", ""}, {"light", ""}, {"medium", ""}, {"strong", ""}},
++                                      draft_.get("scanlines", "off"), step));
+     } else if (key == "latency") {
+         draft_.set("latency", cycle({{"standard", ""}, {"low", ""}}, draft_.get("latency", "standard"), step));
+     } else if (key == "music") {
+diff --git a/src/hud.cpp b/src/hud.cpp
+index bbaf869..a140427 100644
+--- a/src/hud.cpp
++++ b/src/hud.cpp
+@@ -6,7 +6,9 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
++#include <map>
+ #include <sstream>
++#include <tuple>
+ #include <unordered_map>
+ 
+ #include "dream/render/display_list.h"
+@@ -237,6 +239,38 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+             rect(p, x0, x1, y0, y1);
+             cover[z] += (x1 - x0) * (y1 - y0);
+         }
++    // A fade or flash drawn as a few large tiles (rule.tiled_fades): blended pieces of one depth and
++    // one texture that together cover the 640x480 screen exactly once.
++    struct Tiles {
++        float area = 0, x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
++        bool screen() const {
++            return x0 <= 1 && y0 <= 1 && x1 >= 639 && y1 >= 479 && area > 0.98f * 640 * 480 &&
++                   area < 1.02f * (x1 - x0) * (y1 - y0);
++        }
++    };
++    const auto tile = [](const dream::render::Polygon& p, float w, float h) {
++        return w >= 150.0f && h >= 110.0f && (p.tsp >> 29) != 1u;
++    };
++    std::map<std::tuple<float, std::uint32_t, std::uint32_t>, Tiles> tiles;
++    if (rule.tiled_fades && frame.lists.size() > 2)
++        for (const auto& p : frame.lists[2]) {
++            float z, x0, x1, y0, y1;
++            if (!flat(p, z) || !eligible(p))
++                continue;
++            rect(p, x0, x1, y0, y1);
++            if (!tile(p, x1 - x0, y1 - y0))
++                continue;
++            Tiles& t = tiles[{z, texture_word(p), p.tsp}];
++            t.area += (x1 - x0) * (y1 - y0);
++            t.x0 = std::min(t.x0, x0), t.x1 = std::max(t.x1, x1);
++            t.y0 = std::min(t.y0, y0), t.y1 = std::max(t.y1, y1);
++        }
++    const auto fade = [&](const dream::render::Polygon& p, float z, float w, float h) {
++        if (tiles.empty() || !tile(p, w, h))
++            return false;
++        const auto it = tiles.find({z, texture_word(p), p.tsp});
++        return it != tiles.end() && it->second.screen();
++    };
+     const float backdrop_area = rule.backdrop_cover * 640.0f * 480.0f;
+     const bool any_overrides = !overrides.items.empty();
+ 
+@@ -284,7 +318,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+                 hud = false;
+             if (hud && cover[z] > backdrop_area)
+                 hud = false;
+-            if (hud && x1 - x0 > rule.full_width)
++            if (hud && (x1 - x0 > rule.full_width || fade(p, z, x1 - x0, y1 - y0)))
+                 hud = false;
+             if (hud) {
+                 items.push_back({&p, x0, x1, y0, y1, Anchor::Auto, -1});
+@@ -402,8 +436,10 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+     }
+     // Full-screen pictures (rule.fit_pictures): films and loading art are 4:3. Last, so that
+     // the passes above still see their full width and leave them alone.
+-    if (rule.fit_pictures && apply && !frame.lists.empty())
+-        for (const auto& p : frame.lists[0]) {
++    if (rule.fit_pictures && apply && !frame.lists.empty()) {
++        auto& opaque = frame.lists[0];
++        for (std::size_t at = 0; at < opaque.size(); ++at) {
++            const auto& p = opaque[at];
+             float z, x0, x1, y0, y1;
+             if (!texture_word(p) || !flat(p, z))
+                 continue;
+@@ -415,7 +451,23 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
+                 v.x = 320.0f + (v.x - 320.0f) * k;
+             }
+             ++stats.corrected;
++            // The picture hid what lies behind it, the background plane included. Beside the
++            // narrower picture that would show (the world map around a loading picture): folded
++            // to nothing, so the sides are black.
++            for (std::size_t other = 0; other < opaque.size(); ++other) {
++                const auto& b = opaque[other];
++                bool behind = other != at;
++                for (std::uint32_t i = 0; behind && i < b.count; ++i) {
++                    const float bz = frame.vertices[b.first + i].z;
++                    behind = bz < z || (bz == z && other < at);
++                }
++                for (std::uint32_t i = 0; behind && i < b.count; ++i) {
++                    frame.vertices[b.first + i].x = 320.0f;
++                    frame.vertices[b.first + i].y = 240.0f;
++                }
++            }
+         }
++    }
+     if (snapshot) {
+         for (auto& [m, b] : stretched) {
+             (void)m;
+diff --git a/src/tests/test_hud.cpp b/src/tests/test_hud.cpp
+index 5d7208d..bf34b0a 100644
+--- a/src/tests/test_hud.cpp
++++ b/src/tests/test_hud.cpp
+@@ -185,6 +185,45 @@ int main(int argc, char** argv) {
+         CHECK(left_x(f, 0) == 0.0f);
+         CHECK(st.corrected == (fit ? 1u : 0u));
+     }
++    // What a fitted picture hid would show beside it: folded away. What lies in front stays.
++    {
++        dream::render::Frame f;
++        for (const float z : {0.5f, 1.0f, 2.0f}) {
++            sprite(f, 0, 0, 640, 480, z, 6, 4);
++            f.lists[0].push_back(f.lists[4].back());
++            f.lists[4].pop_back();
++        }
++        f.lists[0][0].pcw &= ~0x8u;  // the background: untextured, wider than the picture
++        f.vertices[f.lists[0][0].first].x = -100;
++        f.lists[0][2].pcw &= ~0x8u;
++        PortInfo::HudRule r = rule;
++        r.fit_pictures = true;
++        hud::Stats st;
++        hud::correct(f, r, aspect, true, true, hud::Overrides{}, nullptr, st);
++        CHECK(f.vertices[0].x == f.vertices[1].x);
++        CHECK(near(f.vertices[4].x, 320 - 320 * k));
++        CHECK(near(f.vertices[8].x, 0));
++    }
++    // tiled_fades: four blended quarters that cover the screen are one fade and stay stretched;
++    // off by default, and three quarters are not a fade.
++    for (const int tiles : {3, 4})
++        for (const bool on : {false, true}) {
++            dream::render::Frame f;
++            for (int i = 0; i < tiles; ++i) {
++                const float x = i % 2 ? 320.0f : 0.0f, y = i / 2 ? 240.0f : 0.0f;
++                sprite(f, x, y, x + 320, y + 240, 5.0f, 9, 4);
++                f.lists[2].push_back(f.lists[4].back());
++                f.lists[4].pop_back();
++                f.lists[2].back().tsp = 4u << 29;  // blended by its alpha
++            }
++            PortInfo::HudRule r = rule;
++            r.polygons = true;
++            r.backdrop_cover = 2.0f;  // the depth test alone does not decide here
++            r.tiled_fades = on;
++            hud::Stats st;
++            hud::correct(f, r, aspect, true, true, hud::Overrides{}, nullptr, st);
++            CHECK((st.corrected == 0) == (on && tiles == 4));
++        }
+     // group_gap: two glyph pieces of different height 20 px apart are two elements by default
+     // (anchored left and centre), one with a wider gap.
+     for (const float gap : {3.0f, 24.0f}) {
+-- 
+2.54.0 (Apple Git-157)
+
