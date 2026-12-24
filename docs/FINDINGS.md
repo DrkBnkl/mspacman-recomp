@@ -4,6 +4,9 @@
 - **macOS (M1):** runs. `scripts/build-mac.sh` creates `dist/Ms. Pac-Man Maze Madness.app`.
 - **Steam Deck:** `scripts/build-deck.sh` creates `dist/mspacman-deck/`. Tested in an x86-64 Debian container
   (Rosetta, software Vulkan). Copied to a real Deck (`scripts/deploy-deck.sh`) and played there.
+- **Windows** (2026-12-24): `scripts/build-windows.sh` creates `dist/mspacman-windows/`, cross-compiled with mingw-w64. Checked under Wine
+  only: 3,500 frames from the title to the first level have the same checksums as on the Mac, and the start window and the opening videos
+  appear through software Vulkan. Not tried on a real Windows machine.
 
 ## Tested (automatic key sequences, Mac)
 - Videos, title, options, globe world, first level (Cleopactra) with dialogs, ghosts and pause menu,

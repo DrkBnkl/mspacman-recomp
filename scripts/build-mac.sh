@@ -3,7 +3,9 @@
 # im Startfenster). Braucht cmake, ninja, shaderc, sdl3, molten-vk und vulkan-loader aus Homebrew.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -f build/CMakeCache.txt ] || cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON \
+# Wie die SDL-Bibliothek, die ins Paket kommt: sonst verlangt das Programm ein neueres macOS als die Info.plist sagt.
+target=$(otool -l "$(brew --prefix)/opt/sdl3/lib/libSDL3.0.dylib" | awk '/minos/{print $2; exit}')
+cmake -S . -B build -DCMAKE_OSX_DEPLOYMENT_TARGET="$target" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON \
   -DDREAM_WERROR=OFF -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON -DDREAM_GEN_SHARDS=8
 cmake --build build --target mspacman_boot
 app="dist/Ms. Pac-Man Maze Madness.app"; c="$app/Contents"; brew=$(brew --prefix)

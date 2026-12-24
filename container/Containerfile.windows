@@ -1,0 +1,8 @@
+# Cross-compiles the Windows version (x86-64): Debian with mingw-w64 and the official SDL development packages.
+FROM debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix build-essential cmake ninja-build python3 git ca-certificates curl glslc libvulkan-dev zip \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir /opt/sdl && cd /opt/sdl \
+    && curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-mingw.tar.gz | tar xz \
+    && curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-devel-3.4.18-mingw.tar.gz | tar xz && ls

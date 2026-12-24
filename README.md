@@ -1,4 +1,4 @@
-# Ms. Pac-Man Maze Madness: static recompilation for macOS and Steam Deck
+# Ms. Pac-Man Maze Madness: static recompilation for macOS, Steam Deck and Windows
 
 A native port of the Dreamcast game *Ms. Pac-Man Maze Madness* (USA, T1404N), made with
 [dreamcomp](https://github.com/cherryduck/dreamcomp): the game's SH-4 code is translated to C++ once and
@@ -45,8 +45,10 @@ Builds run on a Mac with Apple silicon.
 
        scripts/build-mac.sh      # Mac app, written to dist/
        scripts/build-deck.sh     # Steam Deck version, written to dist/mspacman-deck/
+       scripts/build-windows.sh  # Windows version, written to dist/mspacman-windows/
 
-   `build-deck.sh` cross-compiles in a Debian container and needs Apple's `container` tool.
+   `build-deck.sh` and `build-windows.sh` cross-compile in Debian containers and need Apple's `container` tool.
+   The Windows version needs Windows 10 (1903 or later), a processor with AVX2 and a Vulkan driver.
 
 The packages contain no disc image. The program asks for one in its start window. On the Steam Deck,
 `start.sh` starts the game directly if a matching `.chd` lies next to it.
@@ -83,7 +85,8 @@ No music is included. You can replace the CD music with your own FLAC files (16 
   [track table](docs/PLAN.md#cd-music-measured).
 - The optional tag `LOOPSTART` sets the point, in samples, to which the music jumps back when it repeats.
 - Put them in a folder `music/` next to the program or in the settings folder
-  (macOS: `~/Library/Application Support/dreamcomp/mspacman/`, Linux: `~/.config/dreamcomp/mspacman/`).
+  (macOS: `~/Library/Application Support/dreamcomp/mspacman/`, Linux: `~/.config/dreamcomp/mspacman/`,
+  Windows: `%APPDATA%\dreamcomp\mspacman\`).
   If both exist, the one next to the program is used.
 - If `dist-music/trackNN.flac` files exist in the project folder, the packaging scripts add them to the package.
 
