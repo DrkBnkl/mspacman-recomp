@@ -1,0 +1,1444 @@
+From 1c44214d4de8667e1252debb929dcb46dcca55d4 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:32:35 +0100
+Subject: [PATCH] feat(jit): translate the game when it starts, from the
+ player's disc
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |   1 +
+ docs/start-time-translation.md                |  43 +++
+ engine/.gitignore                             |   3 +
+ engine/CMakeLists.txt                         |   6 +
+ engine/cmake/DreamAddGame.cmake               |  12 +-
+ engine/jit/CMakeLists.txt                     |  30 ++
+ engine/jit/include/dream/jit/jit.h            |  35 ++
+ engine/jit/src/jit.cpp                        | 359 ++++++++++++++++++
+ engine/jit/src/to_c.cpp                       | 130 +++++++
+ engine/runtime/boot/boot_main.cpp             |   9 +
+ .../runtime/include/dream/runtime/sh4/abi.h   |   7 +
+ engine/runtime/src/devinterp/interpreter.cpp  |   2 +-
+ engine/runtime/src/devinterp/replay.cpp       |   2 +-
+ engine/runtime/src/sh4/abi_bare.cpp           |  48 ++-
+ engine/translator/CMakeLists.txt              |   1 +
+ .../include/dream/translator/game.h           |  32 ++
+ engine/translator/src/emit/emit.cpp           |  49 ++-
+ engine/translator/src/game.cpp                | 141 +++++++
+ engine/translator/src/main.cpp                | 134 +------
+ include/dreamcomp/hook.h                      |  12 +
+ 20 files changed, 912 insertions(+), 144 deletions(-)
+ create mode 100644 docs/start-time-translation.md
+ create mode 100644 engine/jit/CMakeLists.txt
+ create mode 100644 engine/jit/include/dream/jit/jit.h
+ create mode 100644 engine/jit/src/jit.cpp
+ create mode 100644 engine/jit/src/to_c.cpp
+ create mode 100644 engine/translator/include/dream/translator/game.h
+ create mode 100644 engine/translator/src/game.cpp
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 2c8f574..12a01b4 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -126,3 +126,4 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ ## Upstreamed
+ 
+ None yet.
++| 2026-12-24 | `engine/jit/` (new), `engine/CMakeLists.txt`, `engine/cmake/DreamAddGame.cmake`, `engine/translator/src/game.cpp`, `engine/translator/include/dream/translator/game.h`, `engine/translator/src/main.cpp`, `engine/translator/src/emit/emit.cpp`, `engine/runtime/include/dream/runtime/sh4/abi.h`, `engine/runtime/src/sh4/abi_bare.cpp`, `engine/runtime/src/devinterp/*.cpp`, `engine/runtime/boot/boot_main.cpp` | `DREAM_JIT`: the executable translates the boot file from the player's disc at start and compiles it in memory with TinyCC (`docs/start-time-translation.md`); the emitter shares its analysis between passes (same output, half the time) | A port's executable then holds no code of the game | not offered yet |
+diff --git a/docs/start-time-translation.md b/docs/start-time-translation.md
+new file mode 100644
+index 0000000..8c6d841
+--- /dev/null
++++ b/docs/start-time-translation.md
+@@ -0,0 +1,43 @@
++# Start-time translation
++
++With `-DDREAM_JIT=ON` a port's executable holds no code of the game. It carries the translator instead: at
++every start it reads the boot file from the player's own disc image, checks its SHA-1 (`[disc] sha1_1st_read`),
++translates it, compiles the result in memory and runs it. Nothing is written to disk. The executable can be
++built without a disc, and so can be built by anyone.
++
++It is still a static recompilation. The whole program is translated before the game starts, by the same discovery
++and emitter as in a build-time translation; there is no recompilation while the game runs.
++
++## How it works
++
++1. `translator::translate_game` (`engine/translator/src/game.cpp`) discovers and emits the main image and the
++   relocated copies. `dream-translate game` uses the same function.
++2. `jit::to_c` (`engine/jit/src/to_c.cpp`) rewrites the emitter's C++ as C. The emitter writes a small set of
++   regular forms, so this is a one-pass text rewrite, not a C++ parser.
++3. TinyCC compiles the C text in memory (`engine/jit/src/jit.cpp`). The generated code reads and writes main
++   memory directly. All other memory accesses, the longer SH-4 instructions and the runtime calls are ordinary
++   host functions inside the executable, which it calls.
++4. The function tables are registered as a build-time unit would register them.
++
++A guest task switch leaves translated code through all its host frames. At build time a C++ exception
++(`NonLocalReturn`) does that. Here the frames are jumped over with `longjmp` instead (`guard` and `leave` in
++`jit.cpp`), because unwinding through code that belongs to no loaded file is slow: about 40 microseconds per
++exception on macOS, and a game may switch tasks a hundred times per frame. Only rare exceptions, a stop or a
++fault, still unwind generated frames. On macOS and Linux one hand-written unwind entry describes all of them,
++since every function TinyCC emits has the same frame layout. On Windows TinyCC registers an unwind table itself.
++
++TinyCC optimizes little. A game that waits in a tight loop for the next frame pays for that; a port can skip such
++rounds with a hook.
++
++## Using it
++
++- Put TinyCC at `engine/third_party/tinycc`, with `tccdefs_.h` generated and an empty `config.h`.
++- Hooks work unchanged: the `DC_HOOK_*` macros register them by name.
++- A hook that calls an original function does so by address, `dream::sh4::call_indirect(c, m, 0x8c0b6f80)`.
++  The names `dream::gen::fn_...` exist only in a build-time translation.
++- `DREAM_JIT_SOURCE=file.c` writes the generated C to a file for inspection. It contains game code.
++
++## License
++
++TinyCC is LGPL-2.1. It is linked statically, and its source and that of the engine are available, so it can be
++replaced and relinked.
+diff --git a/engine/.gitignore b/engine/.gitignore
+index 0dac33c..531605f 100644
+--- a/engine/.gitignore
++++ b/engine/.gitignore
+@@ -69,3 +69,6 @@ tests/sh4/cprogs/*.elf
+ # Regression captures (tools/regress/gate.py): keyed to one disc and one build, so they mean
+ # nothing on another machine.
+ .regress/
++
++# TinyCC, fetched by the port for start-time translation (DREAM_JIT)
++/third_party/tinycc/
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 1376565..46572b4 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -20,6 +20,9 @@ endif()
+ 
+ option(DREAM_DEV_INTERPRETER
+   "Build the development-only SH-4 interpreter fallback (ADR 2). Never enabled in release builds." OFF)
++option(DREAM_JIT
++  "Ports translate the game when they start, from the player's disc, and hold no code of it
++   (docs/start-time-translation.md). Needs TinyCC in third_party/tinycc." OFF)
+ option(DREAM_BUILD_TESTS "Build unit tests and register them with CTest" ON)
+ option(DREAM_WERROR "Treat warnings as errors in dream targets" ON)
+ option(DREAM_RENDERER
+@@ -61,6 +64,9 @@ add_library(dream::toml ALIAS dream_toml)
+ add_subdirectory(render)
+ add_subdirectory(audio)
+ add_subdirectory(translator)
++if(DREAM_JIT)
++  add_subdirectory(jit)
++endif()
+ # Every games/<id>/ with a CMakeLists.txt, so adding a title is adding a directory rather than
+ # editing this file too. Each is a no-op without that title's extracted executable, which is every
+ # checkout but the one whose owner dumped the disc.
+diff --git a/engine/cmake/DreamAddGame.cmake b/engine/cmake/DreamAddGame.cmake
+index 3ceab1a..d5d376a 100644
+--- a/engine/cmake/DreamAddGame.cmake
++++ b/engine/cmake/DreamAddGame.cmake
+@@ -52,10 +52,13 @@ function(dream_add_game id)
+     message(FATAL_ERROR "dream_add_game(${id}): ${id}.toml has no [binary] path")
+   endif()
+   set(_bin ${_dir}/${CMAKE_MATCH_1})
+-  if(NOT EXISTS ${_bin})
++  # Start-time translation needs nothing of the disc here.
++  if(NOT EXISTS ${_bin} AND NOT DREAM_JIT)
+     return()  # nobody's disc here: not an error, just nothing to build
+   endif()
+ 
++  set(_units "")
++  if(NOT DREAM_JIT)
+   set(_gen ${CMAKE_CURRENT_BINARY_DIR}/gen)
+   file(MAKE_DIRECTORY ${_gen})
+ 
+@@ -118,9 +121,14 @@ function(dream_add_game id)
+     DEPENDS ${_translate} ${_toml_path} ${_symbols} ${_bin}
+     COMMENT "Translating ${ARG_TITLE}"
+     VERBATIM)
++  endif()
+ 
+   add_executable(${id}_boot ${DREAM_ROOT}/runtime/boot/boot_main.cpp ${_units})
+   target_link_libraries(${id}_boot PRIVATE dream::runtime dream::translator)
++  if(DREAM_JIT)
++    target_link_libraries(${id}_boot PRIVATE dream::jit)
++    target_compile_definitions(${id}_boot PRIVATE DREAM_JIT)
++  endif()
+   # --window needs the Vulkan backend, which is optional (render/CMakeLists.txt returns early when
+   # Vulkan, SDL3 or glslc are missing). Without it the launcher still builds and runs headless, and
+   # --window says this build has no renderer rather than doing nothing.
+@@ -135,7 +143,7 @@ function(dream_add_game id)
+     target_compile_definitions(${id}_boot PRIVATE DREAM_WITH_AUDIO)
+   endif()
+   dream_target_defaults(${id}_boot)
+-  if(NOT MSVC)
++  if(_units AND NOT MSVC)
+     # Tens of megabytes of generated C++: keep the optimiser modest so the edit-build-run loop
+     # stays short.
+     set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "-O1")
+diff --git a/engine/jit/CMakeLists.txt b/engine/jit/CMakeLists.txt
+new file mode 100644
+index 0000000..8df9e95
+--- /dev/null
++++ b/engine/jit/CMakeLists.txt
+@@ -0,0 +1,30 @@
++# Start-time translation (docs/start-time-translation.md): the translator plus TinyCC, which turns the
++# emitted text into machine code in memory. TinyCC: LGPL-2.1, fetched by the port (third_party/tinycc).
++set(_tcc ${DREAM_ROOT}/third_party/tinycc)
++if(NOT EXISTS ${_tcc}/tccdefs_.h)
++  message(FATAL_ERROR "DREAM_JIT needs TinyCC in ${_tcc}; see docs/start-time-translation.md")
++endif()
++add_library(dream_tinycc STATIC ${_tcc}/libtcc.c)
++target_compile_options(dream_tinycc PRIVATE -w -fno-strict-aliasing)
++target_compile_definitions(dream_tinycc PRIVATE ONE_SOURCE=1 CONFIG_TCC_PREDEFS=1 CONFIG_TCC_SEMLOCK=0
++  CONFIG_TCC_BACKTRACE=0 CONFIG_RUNMEM_RO=1 TCC_VERSION="0.9.28rc")
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
++  target_compile_definitions(dream_tinycc PRIVATE TCC_TARGET_ARM64)
++else()
++  target_compile_definitions(dream_tinycc PRIVATE TCC_TARGET_X86_64)
++endif()
++if(APPLE)
++  target_compile_definitions(dream_tinycc PRIVATE TCC_TARGET_MACHO)
++elseif(WIN32)
++  target_compile_definitions(dream_tinycc PRIVATE TCC_TARGET_PE)
++  enable_language(ASM)
++  target_sources(dream_tinycc PRIVATE ${_tcc}/win32/lib/chkstk.S)
++else()
++  target_link_libraries(dream_tinycc PUBLIC dl)
++endif()
++
++add_library(dream_jit STATIC src/jit.cpp src/to_c.cpp)
++target_include_directories(dream_jit PUBLIC include)
++target_link_libraries(dream_jit PUBLIC dream::translator dream::runtime PRIVATE dream_tinycc)
++dream_target_defaults(dream_jit)
++add_library(dream::jit ALIAS dream_jit)
+diff --git a/engine/jit/include/dream/jit/jit.h b/engine/jit/include/dream/jit/jit.h
+new file mode 100644
+index 0000000..451a210
+--- /dev/null
++++ b/engine/jit/include/dream/jit/jit.h
+@@ -0,0 +1,35 @@
++// Translate a title when it starts instead of when it is built (dreamcomp). The executable then holds no code of
++// the game: the boot file read from the player's own disc goes through the same discovery and emitter as in a
++// build-time translation, the emitted text is rewritten as C, and TinyCC compiles it in memory. Nothing is
++// written to disk. docs/start-time-translation.md
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "dream/translator/config/game_config.h"
++
++namespace dream::sh4 {
++struct Ctx;
++}
++namespace dream {
++class Memory;
++}
++
++namespace dream::jit {
++
++// The port's hook functions by symbol name (dream_hook_entry_<name>, dream_hook_exit_<name>), registered from
++// static constructors by the DC_HOOK_* macros.
++struct HookSymbol {
++    HookSymbol(const char* name, bool (*entry)(sh4::Ctx&, Memory&)) noexcept;
++    HookSymbol(const char* name, void (*exit)(sh4::Ctx&, Memory&)) noexcept;
++};
++
++// Translates `boot` as `cfg` describes it, compiles it and registers its functions. False: `error` says why.
++bool prepare(const translator::GameConfig& cfg, const std::vector<std::uint8_t>& boot, std::string& error);
++
++// The emitter's C++ text as C (exposed for tests).
++std::string to_c(const std::string& cpp);
++
++}  // namespace dream::jit
+diff --git a/engine/jit/src/jit.cpp b/engine/jit/src/jit.cpp
+new file mode 100644
+index 0000000..3d96394
+--- /dev/null
++++ b/engine/jit/src/jit.cpp
+@@ -0,0 +1,359 @@
++#include "dream/jit/jit.h"
++
++#include <chrono>
++#include <cmath>
++#include <csetjmp>
++#include <cstddef>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "dream/runtime/sh4/abi.h"
++#include "dream/runtime/sh4/ops.h"
++#include "dream/translator/game.h"
++
++extern "C" {
++// By path, not through a search directory: TinyCC's root holds a file VERSION, which hides the
++// standard header <version> on file systems that ignore case.
++#include "../../third_party/tinycc/libtcc.h"
++#ifdef _WIN32
++void __chkstk();  // from TinyCC; the generated code calls it in functions with large frames
++#else
++void __register_frame(const void*);
++#endif
++}
++
++namespace dream::jit {
++namespace {
++
++using sh4::Ctx;
++using sh4::FunctionEntry;
++
++struct Hook {
++    const char* name;
++    const void* fn;
++};
++std::vector<Hook>& hooks() {
++    static std::vector<Hook> h;
++    return h;
++}
++
++// Non-local returns. The unwinder can pass generated frames (register_unwind), but looking up code that
++// belongs to no loaded image is slow, and the guest switches tasks many times per frame. So the frames
++// are jumped over: every call from the runtime into generated code goes through guard(), generated code
++// that wants to leave jumps to the innermost one, which tells its caller. No host frame with a
++// destructor may lie between the two; the helpers below that can end in a non-local return raised by the
++// runtime catch it first (leaving()).
++#ifdef _WIN32  // its longjmp would unwind the frames after all
++using JumpBuffer = void* [5];
++#define JIT_SETJMP(b) __builtin_setjmp(b)
++#define JIT_LONGJMP(b) __builtin_longjmp(b, 1)
++#else
++using JumpBuffer = jmp_buf;
++#define JIT_SETJMP(b) _setjmp(b)
++#define JIT_LONGJMP(b) _longjmp(b, 1)
++#endif
++
++struct Guard {
++    JumpBuffer jump;
++    std::uint32_t pc;
++};
++Guard* g_guard = nullptr;
++
++bool guard(void (*call)(void*), void* arg, std::uint32_t& pc) {
++    Guard g;
++    struct Restore {
++        Guard* const outer = g_guard;
++        ~Restore() { g_guard = outer; }
++    } restore;
++    if (JIT_SETJMP(g.jump) == 0) {
++        g_guard = &g;
++        call(arg);
++        return true;
++    }
++    pc = g.pc;
++    return false;
++}
++
++[[noreturn]] void leave(std::uint32_t pc) {
++    if (!g_guard)
++        throw sh4::NonLocalReturn{pc};
++    g_guard->pc = pc;
++    JIT_LONGJMP(g_guard->jump);
++}
++
++template <typename Call>
++auto leaving(Call call) {
++    std::uint32_t pc;
++    try {
++        return call();
++    } catch (const sh4::NonLocalReturn& n) {
++        pc = n.pc;
++    }
++    leave(pc);
++}
++
++void call_from_generated(Ctx& c, Memory& m, std::uint32_t target) {
++    if (sh4::GuestFn fn = sh4::find_function(target, &m))
++        fn(c, m);
++    else
++        leaving([&] { sh4::call_indirect(c, m, target); });
++}
++
++// What the generated text starts with. Ctx and FunctionEntry repeat the runtime's layouts.
++constexpr char kPrelude[] = R"(
++typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long long u64;
++typedef signed char s8; typedef short s16; typedef int s32; typedef long long s64;
++#define bool _Bool
++#define true 1
++#define false 0
++typedef struct Ctx { u32 r[16], r_bank[8], pc, pr, gbr, vbr, sr, ssr, spc, sgr, dbr, mach, macl, fpul, fpscr, t;
++  float fr[16], xf[16]; u64 cycles, next_event; } Ctx;
++typedef struct { void* vtable; u8* fast_ram; bool fast_stores; u32* fast_sq; } Memory;
++typedef struct { u32 address; void (*fn)(Ctx*, Memory*); const u16* signature; u32 signature_words, end;
++  void (*resume)(Ctx*, Memory*, u32); } FunctionEntry;
++#define SR_T (1u << 0)
++#define SR_S (1u << 1)
++#define SR_IMASK (0xFu << 4)
++#define SR_Q (1u << 8)
++#define SR_M (1u << 9)
++#define SR_FD (1u << 15)
++#define SR_BL (1u << 28)
++#define SR_RB (1u << 29)
++#define SR_MD (1u << 30)
++#define FPSCR_PR (1u << 19)
++#define FPSCR_SZ (1u << 20)
++#define FPSCR_FR (1u << 21)
++#define ftrc(x) _Generic((x), float: ftrc_f, double: ftrc_d)(x)
++#define sqrt(x) _Generic((x), float: sqrt_f, double: sqrt_d)(x)
++/* The same bits as another type. */
++#define u2f(x) ({ u32 u_ = (x); *(float*)&u_; })
++#define f2u(x) ({ float f_ = (x); *(u32*)&f_; })
++void jit_begin(void) {}
++/* RAM as the game mostly addresses it (cached, 0x8C000000 up) without a call; the rest goes through the helper. */
++#define RD(f, T, m, a) ({ u32 a_ = (a), o_ = a_ - 0x8C000000u; \
++  o_ <= 0x01000000u - sizeof(T) && (m)->fast_ram ? *(T*)((m)->fast_ram + o_) : f(m, a_); })
++#define WR(f, T, m, a, v) do { u32 a_ = (a), o_ = a_ - 0x8C000000u; T v_ = (v); \
++  if (o_ <= 0x01000000u - sizeof(T) && (m)->fast_stores) *(T*)((m)->fast_ram + o_) = v_; else f(m, a_, v_); } while (0)
++)";
++static_assert(offsetof(Ctx, pc) == 96 && offsetof(Ctx, t) == 148 && offsetof(Ctx, fr) == 152 &&
++              offsetof(Ctx, xf) == 216 && offsetof(Ctx, cycles) == 280);
++// Memory is polymorphic, where offsetof is only conditionally supported; GCC and Clang support it.
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Winvalid-offsetof"
++static_assert(offsetof(Memory, fast_ram) == 8 && offsetof(Memory, fast_stores) == 16 &&
++              offsetof(Memory, fast_sq) == 24);
++#pragma GCC diagnostic pop
++static_assert(offsetof(FunctionEntry, fn) == 8 && offsetof(FunctionEntry, signature) == 16 &&
++              offsetof(FunctionEntry, signature_words) == 24 && offsetof(FunctionEntry, end) == 28 &&
++              offsetof(FunctionEntry, resume) == 32 && sizeof(FunctionEntry) == 40);
++
++// Runtime functions and instruction helpers the generated code calls. They are ordinary optimised
++// host functions, so the compiler's modest output matters only between them.
++struct Helper {
++    const char* decl;
++    const char* name;
++    const void* fn;
++};
++#define H(ret, name, args, ...) \
++    {#ret " " #name #args ";\n", #name, reinterpret_cast<const void*>(+[] args -> ret { __VA_ARGS__; })}
++using u8 = std::uint8_t;
++using u16 = std::uint16_t;
++using u32 = std::uint32_t;
++using u64 = std::uint64_t;
++using s16 = std::int16_t;
++using s32 = std::int32_t;
++
++const Helper kHelpers[] = {
++    H(u8, read8, (Memory * m, u32 a), return m->read8(a)),
++    H(u16, read16, (Memory * m, u32 a), return m->read16(a)),
++    H(u32, read32, (Memory * m, u32 a), return m->read32(a)),
++    H(void, write8, (Memory * m, u32 a, u8 v), m->write8(a, v)),
++    H(void, write16, (Memory * m, u32 a, u16 v), m->write16(a, v)),
++    H(void, write32, (Memory * m, u32 a, u32 v), m->write32(a, v)),
++    H(void, sq_flush, (Memory * m, u32 a), m->sq_flush(a)),
++    H(u64, read_pair, (Memory * m, u32 a), return sh4::read_pair(*m, a)),
++    H(void, write_pair, (Memory * m, u32 a, u64 v), sh4::write_pair(*m, a, v)),
++    H(void, deliver_irq, (Ctx * c, Memory* m), leaving([&] { sh4::deliver_irq(*c, *m); })),
++    H(void, resume_miss, (Ctx * c, Memory* m, u32 pc), leaving([&] { sh4::resume_miss(*c, *m, pc); })),
++    H(void, nonlocal_return, (Ctx * c, Memory*, u32 pc), c->pc = pc; leave(pc)),
++    H(void, call_indirect, (Ctx * c, Memory* m, u32 pc), call_from_generated(*c, *m, pc)),
++    H(void, trapa, (Ctx * c, Memory* m, u32 imm), leaving([&] { sh4::trapa(*c, *m, imm); })),
++    H(bool, rte, (Ctx * c, Memory* m), return leaving([&] { return sh4::rte(*c, *m); })),
++    H(void, unimplemented, (Ctx * c, u32 raw, u32 pc), sh4::unimplemented(*c, raw, pc)),
++    H(u32, addc, (Ctx * c, u32 a, u32 b), return sh4::addc(*c, a, b)),
++    H(u32, subc, (Ctx * c, u32 a, u32 b), return sh4::subc(*c, a, b)),
++    H(u32, addv, (Ctx * c, u32 a, u32 b), return sh4::addv(*c, a, b)),
++    H(u32, subv, (Ctx * c, u32 a, u32 b), return sh4::subv(*c, a, b)),
++    H(u32, negc, (Ctx * c, u32 a), return sh4::negc(*c, a)),
++    H(u32, shad, (u32 v, u32 n), return sh4::shad(v, n)),
++    H(u32, shld, (u32 v, u32 n), return sh4::shld(v, n)),
++    H(u32, rotcl, (Ctx * c, u32 v), return sh4::rotcl(*c, v)),
++    H(u32, rotcr, (Ctx * c, u32 v), return sh4::rotcr(*c, v)),
++    H(void, div0u, (Ctx * c), sh4::div0u(*c)),
++    H(void, div0s, (Ctx * c, u32 a, u32 b), sh4::div0s(*c, a, b)),
++    H(u32, div1, (Ctx * c, u32 a, u32 b), return sh4::div1(*c, a, b)),
++    H(void, dmuls, (Ctx * c, u32 a, u32 b), sh4::dmuls(*c, a, b)),
++    H(void, dmulu, (Ctx * c, u32 a, u32 b), sh4::dmulu(*c, a, b)),
++    H(void, mac_l, (Ctx * c, s32 a, s32 b), sh4::mac_l(*c, a, b)),
++    H(void, mac_w, (Ctx * c, s16 a, s16 b), sh4::mac_w(*c, a, b)),
++    H(u32, cmp_str, (u32 a, u32 b), return sh4::cmp_str(a, b)),
++    H(void, write_sr, (Ctx * c, u32 v), sh4::write_sr(*c, v)),
++    H(u32, read_sr, (Ctx * c), return sh4::read_sr(*c)),
++    H(void, write_fpscr, (Ctx * c, u32 v), sh4::write_fpscr(*c, v)),
++    H(void, frchg, (Ctx * c), sh4::frchg(*c)),
++    H(double, get_dr, (Ctx * c, u32 n), return sh4::get_dr(*c, n)),
++    H(void, set_dr, (Ctx * c, u32 n, double d), sh4::set_dr(*c, n, d)),
++    H(double, get_xd, (Ctx * c, u32 n), return sh4::get_xd(*c, n)),
++    H(void, set_xd, (Ctx * c, u32 n, double d), sh4::set_xd(*c, n, d)),
++    H(void, fmov_pair_load, (Ctx * c, u32 n, u64 v), sh4::fmov_pair_load(*c, n, v)),
++    H(u64, fmov_pair_store, (Ctx * c, u32 n), return sh4::fmov_pair_store(*c, n)),
++    H(u32, ftrc_f, (float f), return sh4::ftrc(f)),
++    H(u32, ftrc_d, (double d), return sh4::ftrc(d)),
++    H(float, sqrt_f, (float f), return std::sqrt(f)),
++    H(double, sqrt_d, (double d), return std::sqrt(d)),
++    H(float, fmac, (float a, float b, float d), return sh4::fmac(a, b, d)),
++    H(void, fsca, (Ctx * c, u32 n), sh4::fsca(*c, n)),
++    H(void, fipr, (Ctx * c, u32 a, u32 b), sh4::fipr(*c, a, b)),
++    H(void, ftrv, (Ctx * c, u32 n), sh4::ftrv(*c, n)),
++};
++#undef H
++
++#ifndef _WIN32
++// Other C++ exceptions (a stop, a fault) do pass through generated frames, so the unwinder has to
++// know them. Every function TinyCC emits keeps a frame pointer and saves nothing but it and the
++// return address, so one description covers the whole text. (On Windows TinyCC registers its own
++// unwind table.)
++void register_unwind(const void* begin, const void* end) {
++    static std::vector<u8>& f = *new std::vector<u8>;  // the unwinder keeps the address
++    auto b = [&](std::initializer_list<int> v) {
++        for (int x : v) f.push_back(static_cast<u8>(x));
++    };
++    auto u = [&](u32 v) { b({int(v & 255), int(v >> 8 & 255), int(v >> 16 & 255), int(v >> 24)}); };
++    auto p = [&](const void* q) {
++        u8 raw[8];
++        std::memcpy(raw, &q, 8);
++        f.insert(f.end(), raw, raw + 8);
++    };
++    auto close = [&](std::size_t start) {
++        while ((f.size() - start) % 8 != 4) f.push_back(0);  // DW_CFA_nop
++        const u32 n = static_cast<u32>(f.size() - start - 4);
++        std::memcpy(f.data() + start, &n, 4);
++    };
++    f.reserve(256);
++    u(0), u(0);  // CIE: length (set by close), id
++#if defined(__aarch64__)
++    b({1, 0, 1, 0x78, 30});         // version, no augmentation, code 1, data -8, return in x30
++    b({0x0c, 29, 0xe0, 1});         // CFA = x29 + 224
++    b({0x80 | 29, 28, 0x80 | 30, 27});  // x29 at CFA-224, x30 at CFA-216
++#else
++    b({1, 0, 1, 0x78, 16});           // return address column
++    b({0x0c, 6, 16});                 // CFA = rbp + 16
++    b({0x80 | 6, 2, 0x80 | 16, 1});   // rbp at CFA-16, return address at CFA-8
++#endif
++    close(0);
++    const std::size_t fde = f.size();
++    u(0);
++    u(static_cast<u32>(fde + 4));  // distance back to the CIE
++    p(begin);
++    p(reinterpret_cast<const void*>(static_cast<const char*>(end) - static_cast<const char*>(begin)));
++    close(fde);
++    u(0);
++#ifdef __APPLE__
++    __register_frame(f.data() + fde);  // libunwind takes one FDE
++#else
++    __register_frame(f.data());  // libgcc takes the section
++#endif
++}
++#endif
++
++}  // namespace
++
++HookSymbol::HookSymbol(const char* name, bool (*fn)(Ctx&, Memory&)) noexcept {
++    hooks().push_back({name, reinterpret_cast<const void*>(fn)});
++}
++HookSymbol::HookSymbol(const char* name, void (*fn)(Ctx&, Memory&)) noexcept {
++    hooks().push_back({name, reinterpret_cast<const void*>(fn)});
++}
++
++bool prepare(const translator::GameConfig& cfg, const std::vector<u8>& boot, std::string& error) {
++    using Clock = std::chrono::steady_clock;
++    const auto t0 = Clock::now();
++    translator::Image img;
++    img.bytes = boot;
++    img.base = cfg.link_address;
++    std::vector<translator::GameUnit> units;
++    if (!translator::translate_game(cfg, img, nullptr, {}, units, error))
++        return false;
++    const auto t1 = Clock::now();
++
++    std::string c = kPrelude;
++    for (const auto& h : kHelpers) c += h.decl;
++    for (const char* bits : {"8", "16", "32"}) {
++        const std::string b = bits;
++        c += "#define read" + b + "(m, a) RD(read" + b + ", u" + b + ", m, a)\n#define write" + b +
++             "(m, a, v) WR(write" + b + ", u" + b + ", m, a, v)\n";
++    }
++    std::size_t functions = 0;
++    for (std::size_t i = 0; i < units.size(); ++i) {
++        const std::string n = std::to_string(i);
++        c += "#define kTable jit_table_" + n + "\n" + to_c(units[i].emitted.source) + "\n#undef kTable\n";
++        units[i].emitted = {};
++        functions += units[i].functions.size();
++    }
++    c += "void jit_end(void) {}\n";
++    if (const char* path = std::getenv("DREAM_JIT_SOURCE"))  // for looking at the generated C
++        if (std::FILE* f = std::fopen(path, "wb")) {
++            std::fwrite(c.data(), 1, c.size(), f);
++            std::fclose(f);
++        }
++    const auto t2 = Clock::now();
++
++    TCCState* s = tcc_new();  // lives as long as the process: it owns the machine code
++    if (!s) {
++        error = "the built-in compiler does not start";
++        return false;
++    }
++    std::string first;
++    tcc_set_error_func(s, &first, [](void* p, const char* m) {
++        auto& e = *static_cast<std::string*>(p);
++        if (e.empty())
++            e = m;
++    });
++    tcc_set_options(s, "-nostdlib -nostdinc");
++    tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
++    for (const auto& h : kHelpers) tcc_add_symbol(s, h.name, h.fn);
++    for (const auto& h : hooks()) tcc_add_symbol(s, h.name, h.fn);
++    tcc_add_symbol(s, "memcpy", reinterpret_cast<const void*>(&std::memcpy));
++    tcc_add_symbol(s, "memset", reinterpret_cast<const void*>(&std::memset));
++    tcc_add_symbol(s, "memmove", reinterpret_cast<const void*>(&std::memmove));
++#ifdef _WIN32
++    tcc_add_symbol(s, "__chkstk", reinterpret_cast<const void*>(&__chkstk));
++#endif
++    const bool ok = tcc_compile_string(s, c.c_str()) == 0 && tcc_relocate(s) == 0;
++    tcc_set_error_func(s, nullptr, nullptr);
++    if (!ok) {
++        error = "the built-in compiler rejected the game: " + first;
++        return false;
++    }
++#ifndef _WIN32
++    register_unwind(tcc_get_symbol(s, "jit_begin"), tcc_get_symbol(s, "jit_end"));
++#endif
++    sh4::set_guest_guard(guard);
++    for (std::size_t i = 0; i < units.size(); ++i) {
++        const void* t = tcc_get_symbol(s, ("jit_table_" + std::to_string(i)).c_str());
++        if (!t) {
++            error = "the built-in compiler left out part of the game";
++            return false;
++        }
++        sh4::register_functions(static_cast<const FunctionEntry*>(t), units[i].functions.size());
++    }
++    const auto ms = [](auto a, auto b) {
++        return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
++    };
++    std::printf("translated %zu functions in %lld ms (analysis %lld, text %lld, compiler %lld)\n",
++                functions, ms(t0, Clock::now()), ms(t0, t1), ms(t1, t2), ms(t2, Clock::now()));
++    return true;
++}
++
++}  // namespace dream::jit
+diff --git a/engine/jit/src/to_c.cpp b/engine/jit/src/to_c.cpp
+new file mode 100644
+index 0000000..00da587
+--- /dev/null
++++ b/engine/jit/src/to_c.cpp
+@@ -0,0 +1,130 @@
++// One pass over the emitter's output. It is regular text from one source (translator/src/emit/emit.cpp), so
++// this is a rewrite of the forms that occur there, not a C++ parser; TinyCC rejects anything it misses.
++#include <cstring>
++#include <string_view>
++
++#include "dream/jit/jit.h"
++
++namespace dream::jit {
++namespace {
++
++bool ident(char ch) {
++    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
++}
++
++struct Rule {
++    std::string_view from, to;
++};
++constexpr Rule kCasts[] = {
++    {"std::uint32_t", "u32"}, {"std::int32_t", "s32"}, {"std::int16_t", "s16"}, {"std::uint16_t", "u16"},
++    {"std::int8_t", "s8"},    {"std::uint8_t", "u8"},  {"std::uint64_t", "u64"}, {"std::int64_t", "s64"},
++};
++
++}  // namespace
++
++std::string to_c(const std::string& in) {
++    std::string out;
++    out.reserve(in.size() * 3 / 4);
++    const char* p = in.data();
++    const char* const end = p + in.size();
++    auto at = [&](std::string_view s) {
++        return static_cast<std::size_t>(end - p) >= s.size() && std::memcmp(p, s.data(), s.size()) == 0;
++    };
++    auto skip_line = [&] {
++        while (p < end && *p != '\n') ++p;
++    };
++    bool line_start = true;
++    while (p < end) {
++        if (line_start) {
++            while (p < end && *p == ' ') ++p;
++            line_start = false;
++            if (at("#include") || at("namespace ") || at("using ") || at("}  // namespace")) {
++                skip_line();
++                continue;
++            }
++            if (at("struct Registrar {")) {  // jit.cpp registers the table itself
++                p = std::strstr(p, "} registrar;");
++                if (!p)
++                    break;
++                skip_line();
++                continue;
++            }
++        }
++        const char ch = *p;
++        if (ch == '\n') {
++            if (!out.empty() && out.back() != '\n')
++                out += ch;
++            ++p;
++            line_start = true;
++            continue;
++        }
++        if (ch == '/' && p + 1 < end && p[1] == '/') {
++            skip_line();
++            continue;
++        }
++        if (at("[[maybe_unused]] ")) {
++            p += 17;
++            continue;
++        }
++        if (!ident(ch)) {
++            if (ch == '&' && at("& c, ")) {  // "Ctx& c, Memory& m"
++                out += "* c, ";
++                p += 5;
++                continue;
++            }
++            if (ch == '&' && at("& m") && !ident(p[3])) {
++                out += "* m";
++                p += 3;
++                continue;
++            }
++            out += ch;
++            ++p;
++            continue;
++        }
++        const char* q = p;
++        while (q < end && ident(*q)) ++q;
++        const std::string_view word(p, static_cast<std::size_t>(q - p));
++        if (word == "c" && *q == '.') {
++            out += "c->";
++            p = q + 1;
++        } else if (word == "m" && *q == '.') {  // m.read32(a) -> read32(m, a)
++            const char* r = q + 1;
++            while (r < end && ident(*r)) ++r;
++            out.append(q + 1, r);
++            out += "(m, ";
++            p = r + 1;
++        } else if (word == "static_cast") {  // static_cast<T>(e) -> (T)(e)
++            p = q + 1;
++            const char* r = p;
++            while (*r != '>') ++r;
++            std::string_view type(p, static_cast<std::size_t>(r - p));
++            for (const auto& c : kCasts)
++                if (type == c.from)
++                    type = c.to;
++            out += '(';
++            out += type;
++            out += ')';
++            p = r + 1;
++        } else if (word == "std") {
++            bool done = false;
++            for (const auto& c : kCasts)
++                if (at(c.from) && !ident(p[c.from.size()])) {
++                    out += c.to;
++                    p += c.from.size();
++                    done = true;
++                    break;
++                }
++            if (!done)
++                p = q + 2;  // std::sqrt -> sqrt
++        } else if (word == "nullptr") {
++            out += '0';
++            p = q;
++        } else {
++            out += word;
++            p = q;
++        }
++    }
++    return out;
++}
++
++}  // namespace dream::jit
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 1cb2abe..8af6be8 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -49,6 +49,9 @@
+ #include "dream/runtime/devinterp/replay.h"
+ #endif
+ #include "dream/translator/config/game_config.h"
++#ifdef DREAM_JIT
++#include "dream/jit/jit.h"
++#endif
+ #ifdef DREAM_WITH_AUDIO
+ #include "dream/audio/sink.h"
+ #endif
+@@ -2106,6 +2109,12 @@ int main(int argc, char** argv) {
+         std::fprintf(stderr, "cannot read %s\n", cfg.binary_path.string().c_str());
+         return 2;
+     }
++#ifdef DREAM_JIT
++    if (!dream::jit::prepare(cfg, {bytes.begin(), bytes.end()}, err)) {
++        std::fprintf(stderr, "translation: %s\n", err.c_str());
++        return 2;
++    }
++#endif
+     // dreamcomp: file-replacement mods. Applied after the boot file was read and verified, so
+     // the executable always comes from the disc this build was translated from.
+     if (!mod_roots.empty()) {
+diff --git a/engine/runtime/include/dream/runtime/sh4/abi.h b/engine/runtime/include/dream/runtime/sh4/abi.h
+index 0837731..afa697b 100644
+--- a/engine/runtime/include/dream/runtime/sh4/abi.h
++++ b/engine/runtime/include/dream/runtime/sh4/abi.h
+@@ -67,6 +67,13 @@ void resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc);
+ void run_guest(Ctx& c, ::dream::Memory& m, std::uint32_t entry);
+ // Same, starting from a function pointer (the test harness links many programs at one base).
+ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry);
++// How the runtime itself calls translated code: directly, or through the guard when one is set.
++// Start-time translation (engine/jit) sets one: a non-local return then jumps over the generated
++// frames to the guard instead of unwinding them one by one. The guard returns true when `call` came
++// back, and false with the target in `pc` after a non-local return.
++void enter_guest(GuestFn fn, Ctx& c, ::dream::Memory& m);
++using GuestGuard = bool (*)(void (*call)(void*), void* arg, std::uint32_t& pc);
++void set_guest_guard(GuestGuard guard) noexcept;
+ 
+ // Exceptions and interrupts. Emitted code calls deliver_irq when `c.cycles >= c.next_event`.
+ void deliver_irq(Ctx& c, ::dream::Memory& m);
+diff --git a/engine/runtime/src/devinterp/interpreter.cpp b/engine/runtime/src/devinterp/interpreter.cpp
+index 32d1026..f27a1ab 100644
+--- a/engine/runtime/src/devinterp/interpreter.cpp
++++ b/engine/runtime/src/devinterp/interpreter.cpp
+@@ -861,7 +861,7 @@ Stop run(Ctx& c, ::dream::Memory& m, std::uint32_t return_to, const Options& opt
+     // Calls translated code; true when it ended in a non-local return that redirected c.pc.
+     auto native = [&](sh4::GuestFn fn) -> bool {
+         try {
+-            fn(c, m);
++            sh4::enter_guest(fn, c, m);
+             return false;
+         } catch (const sh4::NonLocalReturn& n) {
+             if (!opt.catch_nonlocal)
+diff --git a/engine/runtime/src/devinterp/replay.cpp b/engine/runtime/src/devinterp/replay.cpp
+index 66e2a2c..1e18a74 100644
+--- a/engine/runtime/src/devinterp/replay.cpp
++++ b/engine/runtime/src/devinterp/replay.cpp
+@@ -144,7 +144,7 @@ void Replay::exit(std::uint32_t function) {
+         if (self_check) {
+             // The same translated function again, from the same context and the same memory.
+             if (sh4::GuestFn fn = sh4::find_function(function, &memory_)) {
+-                fn(ctx_, memory_);
++                sh4::enter_guest(fn, ctx_, memory_);
+                 stop = Stop::Returned;
+             }
+         } else {
+diff --git a/engine/runtime/src/sh4/abi_bare.cpp b/engine/runtime/src/sh4/abi_bare.cpp
+index 7d292b7..6d99e87 100644
+--- a/engine/runtime/src/sh4/abi_bare.cpp
++++ b/engine/runtime/src/sh4/abi_bare.cpp
+@@ -227,6 +227,34 @@ void nonlocal_return(Ctx& c, ::dream::Memory&, std::uint32_t pc) {
+     throw NonLocalReturn{pc};
+ }
+ 
++namespace {
++GuestGuard g_guard = nullptr;
++
++// False: a non-local return to `pc` jumped here. Without a guard it is thrown, past this function.
++template <typename Call>
++bool try_guarded(Call call, std::uint32_t& pc) {
++    if (g_guard)
++        return g_guard([](void* p) { (*static_cast<Call*>(p))(); }, &call, pc);
++    call();
++    return true;
++}
++
++template <typename Call>
++void guarded(Call call) {
++    std::uint32_t pc;
++    if (!try_guarded(call, pc))
++        throw NonLocalReturn{pc};
++}
++}  // namespace
++
++void set_guest_guard(GuestGuard guard) noexcept {
++    g_guard = guard;
++}
++
++void enter_guest(GuestFn fn, Ctx& c, ::dream::Memory& m) {
++    guarded([&] { fn(c, m); });
++}
++
+ void resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+     if (g_hooks) {
+         g_hooks->on_resume(c, m, pc);
+@@ -235,7 +263,8 @@ void resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+     throw std::runtime_error("cannot resume translated code at " + hex(pc));
+ }
+ 
+-void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
++namespace {
++void resume_unguarded(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+     if (trace_nonlocal()) {
+         const FunctionEntry* e = find_containing(pc, &m);
+         std::fprintf(stderr, "resume: 0x%08x -> %s 0x%08x (pr 0x%08x r15 0x%08x)\n", pc,
+@@ -258,6 +287,11 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+     }
+     resume_miss(c, m, pc);
+ }
++}  // namespace
++
++void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
++    guarded([&] { resume_unguarded(c, m, pc); });
++}
+ 
+ namespace {
+ template <typename Start>
+@@ -273,7 +307,11 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
+             }
+             // After a non-local return the host stack no longer mirrors the guest's: every return
+             // comes back here and continues at PR.
+-            resume_at(c, m, pc);
++            if (!try_guarded([&] { resume_unguarded(c, m, pc); }, pc)) {
++                if (pc == stop_pr)
++                    return;
++                continue;
++            }
+             if (c.pr == stop_pr)
+                 return;
+             if (trace_nonlocal())
+@@ -297,12 +335,12 @@ void run_guest(Ctx& c, ::dream::Memory& m, std::uint32_t entry) {
+ }
+ 
+ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry) {
+-    run_guest_impl(c, m, [&] { entry(c, m); });
++    run_guest_impl(c, m, [&] { enter_guest(entry, c, m); });
+ }
+ 
+ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
+     if (GuestFn fn = find_function(target, &m)) {
+-        fn(c, m);
++        enter_guest(fn, c, m);
+         return;
+     }
+     // A call or jump through a register that lands *inside* an already-translated function. That
+@@ -324,7 +362,7 @@ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
+             // resume() dispatches on its own block starts and calls resume_miss for anything else,
+             // so a target that is inside the range but not a block start still faults honestly
+             // rather than running from the wrong place.
+-            e->resume(c, m, target);
++            guarded([&] { e->resume(c, m, target); });
+             return;
+         }
+     }
+diff --git a/engine/translator/CMakeLists.txt b/engine/translator/CMakeLists.txt
+index fc13bdd..c3a020d 100644
+--- a/engine/translator/CMakeLists.txt
++++ b/engine/translator/CMakeLists.txt
+@@ -11,6 +11,7 @@ add_library(dream::sh4dec ALIAS dream_sh4_decoder)
+ add_library(dream_translator STATIC
+   src/version.cpp
+   src/emit/emit.cpp
++  src/game.cpp
+   src/analysis/discover.cpp
+   src/analysis/switch.cpp
+   src/analysis/constprop.cpp
+diff --git a/engine/translator/include/dream/translator/game.h b/engine/translator/include/dream/translator/game.h
+new file mode 100644
+index 0000000..1d9c0a1
+--- /dev/null
++++ b/engine/translator/include/dream/translator/game.h
+@@ -0,0 +1,32 @@
++// A whole title as `[binary]`, `[[relocations]]` and `[hooks]` describe it: shared by the command line
++// (`dream-translate game`) and by start-time translation (engine/jit).
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "dream/translator/analysis/discover.h"
++#include "dream/translator/config/game_config.h"
++#include "dream/translator/config/symbols.h"
++#include "dream/translator/emit.h"
++
++namespace dream::translator {
++
++// The main binary, or one relocated copy.
++struct GameUnit {
++    std::string stem;  // file name without suffix: <id>, <id>_reloc_<dest>[_<n>]
++    std::uint32_t image_base = 0;
++    std::size_t image_size = 0;
++    std::vector<FunctionSpec> functions;
++    DiscoverResult discovered;
++    std::size_t named = 0;
++    EmitResult emitted;
++};
++
++// `binary` is the boot file at its link address. On failure returns false and sets `error`.
++bool translate_game(const GameConfig& cfg, const Image& binary, const SymbolTable* symbols,
++                    const EmitOptions& options, std::vector<GameUnit>& out, std::string& error);
++
++}  // namespace dream::translator
+diff --git a/engine/translator/src/emit/emit.cpp b/engine/translator/src/emit/emit.cpp
+index 8ba3477..c741523 100644
+--- a/engine/translator/src/emit/emit.cpp
++++ b/engine/translator/src/emit/emit.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
++#include <deque>
+ #include <map>
+ #include <optional>
+ #include <set>
+@@ -353,7 +354,16 @@ private:
+     std::string clone_suffix_;
+     std::uint32_t fast_clone_bits_ = 0xFFFFFFFFu;
+ 
+-    Instr at(std::uint32_t a) const { return sh4::decode(img_.read16(a)); }
++    // Every pass decodes the same words again, so each of the 65,536 possible ones is decoded once.
++    const Instr& at(std::uint32_t a) const {
++        static const std::vector<Instr> decoded = [] {
++            std::vector<Instr> t(0x10000);
++            for (std::uint32_t w = 0; w < t.size(); ++w)
++                t[w] = sh4::decode(static_cast<std::uint16_t>(w));
++            return t;
++        }();
++        return decoded[img_.read16(a)];
++    }
+ 
+     Op last_op(std::uint32_t start) const {
+         Op op = Op::Invalid;
+@@ -387,6 +397,8 @@ private:
+     // Reachable blocks inside [entry, end): follow fallthrough and local branches only, so data
+     // after the last RTS (literal pools) is never decoded as code.
+     void discover() {
++        if (!blocks_.empty())  // the result depends on the image and the range only
++            return;
+         std::vector<std::uint32_t> work{spec_.entry};
+         std::set<std::uint32_t> seen;
+         // Addresses that are the delay slot of some branch, and addresses decoding actually began
+@@ -830,7 +842,8 @@ private:
+             }
+             for (std::uint32_t succ : successors(b)) {
+                 const FpMode merged = reached.count(succ) ? merge(block_mode_[succ], m) : m;
+-                if (std::getenv("DREAM_EMIT_DEBUG")) {
++                static const bool debug = std::getenv("DREAM_EMIT_DEBUG") != nullptr;
++                if (debug) {
+                     std::fprintf(
+                         stderr, "fp-edge %s -> %s : exit(pr=%u sz=%u) merged(pr=%u sz=%u)\n",
+                         hex(b).c_str(), hex(succ).c_str(), m.pr, m.sz, merged.pr, merged.sz);
+@@ -1729,26 +1742,24 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
+     std::vector<std::string> bodies;
+     // Pass 0: pool words the unit itself writes (run-time patched literals) are never folded.
+     std::set<std::uint32_t> written;
+-    {
+-        Summaries none;
+-        for (const auto& f : specs) {
+-            EmitResult scratch;
+-            FunctionEmitter fe(image, f, options, known, none, scratch);
+-            fe.scan_stores(written);
+-        }
++    // The analysis passes share one emitter per function, so its blocks are found once.
++    Summaries summaries;
++    EmitResult analysis_notes;  // unused: the emission pass below reports
++    std::deque<FunctionEmitter> analysis;
++    for (const auto& f : specs) {
++        analysis.emplace_back(image, f, options, known, summaries, analysis_notes);
++        analysis.back().scan_stores(written);
++        analysis.back().set_written(&written);
+     }
+     result.patched_words = written.size();
+     // Callee summaries: iterate to a fixpoint over the call graph. A summary that keeps changing
+     // (recursion through a toggle) is widened to unknown after a few rounds.
+-    Summaries summaries;
+     std::map<std::uint32_t, int> changes;
+     for (int round = 0; round < 8; ++round) {
+         bool changed = false;
+-        for (const auto& f : specs) {
+-            EmitResult scratch;
+-            FunctionEmitter fe(image, f, options, known, summaries, scratch);
+-            fe.set_written(&written);
+-            FpMode sm = fe.summarise();
++        for (std::size_t i = 0; i < specs.size(); ++i) {
++            const auto& f = specs[i];
++            FpMode sm = analysis[i].summarise();
+             auto it = summaries.find(f.entry);
+             if (it == summaries.end() || it->second != sm) {
+                 if (++changes[f.entry] > 4)
+@@ -1769,11 +1780,9 @@ EmitResult emit_unit(const Image& image, const std::vector<FunctionSpec>& functi
+     {
+         std::map<std::uint32_t, std::vector<std::pair<std::uint32_t, FpMode>>> sites;
+         std::set<std::uint32_t> called;
+-        for (const auto& f : specs) {
+-            EmitResult scratch;
+-            FunctionEmitter fe(image, f, options, known, summaries, scratch);
+-            fe.set_written(&written);
+-            fe.call_site_modes(sites[f.entry]);
++        for (std::size_t i = 0; i < specs.size(); ++i) {
++            const auto& f = specs[i];
++            analysis[i].call_site_modes(sites[f.entry]);
+             for (const auto& [t, m] : sites[f.entry]) called.insert(t);
+         }
+         auto default_of = [](const FunctionSpec& f) {
+diff --git a/engine/translator/src/game.cpp b/engine/translator/src/game.cpp
+new file mode 100644
+index 0000000..a245509
+--- /dev/null
++++ b/engine/translator/src/game.cpp
+@@ -0,0 +1,141 @@
++#include "dream/translator/game.h"
++
++#include <cstdio>
++#include <map>
++
++namespace dream::translator {
++namespace {
++
++// Maps an address given in the config (load-address spelling) into the image's link space.
++std::uint32_t to_link_space(const GameConfig& cfg, std::uint32_t a) {
++    return (a & 0x1FFFFFFFu) - (cfg.load_address & 0x1FFFFFFFu) + cfg.link_address;
++}
++
++template <typename... A>
++std::string message(const char* format, A... args) {
++    char buf[320];
++    std::snprintf(buf, sizeof buf, format, args...);
++    return buf;
++}
++
++// [hooks] (dreamcomp): "name" hooks entry and exit, "name@entry" / "name@exit" one side. Only the
++// main image view carries hooks; an address that is not a function entry here is fatal, because a
++// hook that silently never fires is the worst outcome.
++bool apply_hooks(const GameConfig& cfg, std::vector<FunctionSpec>& fns, std::string& error) {
++    for (const auto& [addr, spec] : cfg.hooks) {
++        const std::uint32_t at = to_link_space(cfg, addr);
++        std::string name = spec;
++        bool entry = true, exit = true;
++        if (const auto pos = spec.find('@'); pos != std::string::npos) {
++            name = spec.substr(0, pos);
++            const std::string side = spec.substr(pos + 1);
++            entry = side == "entry";
++            exit = side == "exit";
++            if (!entry && !exit) {
++                error = message("[hooks] 0x%08x: \"%s\": side must be @entry or @exit", addr,
++                                spec.c_str());
++                return false;
++            }
++        }
++        bool found = false;
++        for (auto& f : fns) {
++            if (f.entry != at)
++                continue;
++            f.hook = name;
++            f.hook_entry = entry;
++            f.hook_exit = exit;
++            found = true;
++        }
++        if (!found) {
++            error = message(
++                "[hooks] 0x%08x (%s): not the entry of any discovered function; seed it in "
++                "[functions] extra or fix the address",
++                addr, name.c_str());
++            return false;
++        }
++    }
++    return true;
++}
++
++// Translate one image view (the main binary or a relocated copy).
++bool translate_view(const GameConfig& cfg, const Image& img, const std::vector<std::uint32_t>& seeds,
++                    const std::string& stem, bool main_view, const EmitOptions& opt,
++                    const SymbolTable* syms, std::vector<GameUnit>& out, std::string& error) {
++    GameUnit u;
++    u.stem = stem;
++    u.image_base = img.base;
++    u.image_size = img.bytes.size();
++    DiscoverOptions dopt;
++    dopt.seeds = seeds;
++    dopt.follow_pointers = cfg.pointers;
++    dopt.aggressive_sweep = cfg.sweep;
++    u.discovered = discover(img, dopt);
++    if (!cfg.exclude.empty()) {
++        std::vector<DiscoveredFunction> kept;
++        for (const auto& f : u.discovered.functions) {
++            bool ex = false;
++            for (std::uint32_t x : cfg.exclude) ex |= to_link_space(cfg, x) == f.entry;
++            if (!ex)
++                kept.push_back(f);
++        }
++        u.discovered.functions = kept;
++    }
++    u.functions = to_specs(u.discovered);
++    if (syms)
++        u.named = apply_symbols(*syms, u.functions);
++    if (main_view && !apply_hooks(cfg, u.functions, error))
++        return false;
++    if (opt.overlay) {
++        // Several overlay units can translate the same address: keep their symbols distinct.
++        const auto pos = stem.find("_reloc_");
++        const std::string suffix = "_" + (pos == std::string::npos ? stem : stem.substr(pos + 7));
++        for (auto& f : u.functions) f.name += suffix;
++    }
++    u.emitted = emit_unit(img, u.functions, opt);
++    out.push_back(std::move(u));
++    return true;
++}
++
++}  // namespace
++
++bool translate_game(const GameConfig& cfg, const Image& img, const SymbolTable* syms,
++                    const EmitOptions& opt, std::vector<GameUnit>& out, std::string& error) {
++    std::vector<std::uint32_t> seeds{to_link_space(cfg, cfg.entry)};
++    for (std::uint32_t a : cfg.extra_functions) seeds.push_back(to_link_space(cfg, a));
++    if (!translate_view(cfg, img, seeds, cfg.id, true, opt, syms, out, error))
++        return false;
++    // Relocated copies: the same bytes viewed at the address they execute from. A destination
++    // that appears more than once (overlays) numbers its later units _2, _3, ...; the game's
++    // CMakeLists derives the same names from the TOML.
++    std::map<std::uint32_t, int> dest_count;
++    for (const auto& rel : cfg.relocations) {
++        const std::uint32_t off = rel.source - img.base;
++        if (rel.source < img.base || off + rel.size > img.bytes.size()) {
++            error = message("relocation source 0x%08x+0x%x is outside the image", rel.source,
++                            rel.size);
++            return false;
++        }
++        Image view;
++        view.base = (rel.dest & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u);
++        view.bytes.assign(img.bytes.begin() + off, img.bytes.begin() + off + rel.size);
++        const int nth = ++dest_count[rel.dest];
++        std::string stem = cfg.id + message("_reloc_%08x", rel.dest);
++        if (nth > 1)
++            stem += message("_%d", nth);
++        std::vector<std::uint32_t> seeds_r;
++        for (std::uint32_t e : rel.entries)
++            seeds_r.push_back((e & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u));
++        if (seeds_r.empty())
++            seeds_r.push_back(view.base);
++        EmitOptions view_opt = opt;
++        view_opt.shards = 1;  // relocated copies are small; only the main unit is split
++        if (rel.no_fold)
++            view_opt.fold_literals = false;
++        view_opt.overlay = rel.overlay;
++        if (!translate_view(cfg, view, seeds_r, stem, false, view_opt, syms, out, error))
++            return false;
++    }
++    return true;
++}
++
++}  // namespace dream::translator
+diff --git a/engine/translator/src/main.cpp b/engine/translator/src/main.cpp
+index b9c0f7d..1780c03 100644
+--- a/engine/translator/src/main.cpp
++++ b/engine/translator/src/main.cpp
+@@ -11,7 +11,6 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <iterator>
+-#include <map>
+ #include <string>
+ #include <vector>
+ 
+@@ -19,6 +18,7 @@
+ #include "dream/translator/config/game_config.h"
+ #include "dream/translator/config/symbols.h"
+ #include "dream/translator/emit.h"
++#include "dream/translator/game.h"
+ #include "dream/translator/sh4/decoder.h"
+ #include "dream/translator/version.h"
+ 
+@@ -363,11 +363,6 @@ int cmd_symbols(int argc, char** argv) {
+     return 0;
+ }
+ 
+-// Maps an address given in the config (load-address spelling) into the image's link space.
+-std::uint32_t to_link_space(const dream::translator::GameConfig& cfg, std::uint32_t a) {
+-    return (a & 0x1FFFFFFFu) - (cfg.load_address & 0x1FFFFFFFu) + cfg.link_address;
+-}
+-
+ void write_functions_json(const std::string& path,
+                           const std::vector<dream::translator::FunctionSpec>& fns,
+                           const dream::translator::DiscoverResult& r) {
+@@ -386,76 +381,9 @@ void write_functions_json(const std::string& path,
+     o << "  ]\n}\n";
+ }
+ 
+-// Translate one image view (the main binary or a relocated copy) into DIR/<stem>.{cpp,h,json}.
+-int translate_view(const dream::translator::GameConfig& cfg, const dream::translator::Image& img,
+-                   const std::vector<std::uint32_t>& seeds, const std::string& stem,
+-                   const std::filesystem::path& out_dir, const dream::translator::EmitOptions& opt,
+-                   const dream::translator::SymbolTable* syms) {
+-    dream::translator::DiscoverOptions dopt;
+-    dopt.seeds = seeds;
+-    dopt.follow_pointers = cfg.pointers;
+-    dopt.aggressive_sweep = cfg.sweep;
+-    auto r = dream::translator::discover(img, dopt);
+-    if (!cfg.exclude.empty()) {
+-        std::vector<dream::translator::DiscoveredFunction> kept;
+-        for (const auto& f : r.functions) {
+-            bool ex = false;
+-            for (std::uint32_t x : cfg.exclude) ex |= to_link_space(cfg, x) == f.entry;
+-            if (!ex)
+-                kept.push_back(f);
+-        }
+-        r.functions = kept;
+-    }
+-    auto fns = dream::translator::to_specs(r);
+-    std::size_t named = 0;
+-    if (syms)
+-        named = dream::translator::apply_symbols(*syms, fns);
+-    // [hooks] (dreamcomp): "name" hooks entry and exit, "name@entry" / "name@exit" one side. Only
+-    // the main image view carries hooks; an address that is not a function entry here is fatal,
+-    // because a hook that silently never fires is the worst outcome.
+-    if (!opt.overlay && stem.find("_reloc_") == std::string::npos) {
+-        for (const auto& [addr, spec] : cfg.hooks) {
+-            const std::uint32_t at = to_link_space(cfg, addr);
+-            std::string name = spec;
+-            bool entry = true, exit = true;
+-            if (const auto pos = spec.find('@'); pos != std::string::npos) {
+-                name = spec.substr(0, pos);
+-                const std::string side = spec.substr(pos + 1);
+-                entry = side == "entry";
+-                exit = side == "exit";
+-                if (!entry && !exit) {
+-                    std::fprintf(stderr, "[hooks] 0x%08x: \"%s\": side must be @entry or @exit\n",
+-                                 addr, spec.c_str());
+-                    return 2;
+-                }
+-            }
+-            bool found = false;
+-            for (auto& f : fns) {
+-                if (f.entry != at)
+-                    continue;
+-                f.hook = name;
+-                f.hook_entry = entry;
+-                f.hook_exit = exit;
+-                found = true;
+-            }
+-            if (!found) {
+-                std::fprintf(stderr,
+-                             "[hooks] 0x%08x (%s): not the entry of any discovered function; "
+-                             "seed it in [functions] extra or fix the address\n",
+-                             addr, name.c_str());
+-                return 2;
+-            }
+-            std::printf("hook %s on 0x%08x (%s%s%s)\n", name.c_str(), at, entry ? "entry" : "",
+-                        entry && exit ? "+" : "", exit ? "exit" : "");
+-        }
+-    }
+-    if (opt.overlay) {
+-        // Several overlay units can translate the same address: keep their symbols distinct.
+-        const auto pos = stem.find("_reloc_");
+-        const std::string suffix = "_" + (pos == std::string::npos ? stem : stem.substr(pos + 7));
+-        for (auto& f : fns) f.name += suffix;
+-    }
+-    const auto res = dream::translator::emit_unit(img, fns, opt);
++// Writes one unit as DIR/<stem>.{cpp,h,json}.
++void write_unit(const dream::translator::GameUnit& u, const std::filesystem::path& out_dir) {
++    const auto& [stem, image_base, image_size, fns, r, named, res] = u;
+     const auto base = out_dir / stem;
+     {
+         std::ofstream o(base.string() + ".cpp");
+@@ -472,8 +400,8 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
+     write_functions_json(base.string() + ".functions.json", fns, r);
+     {
+         std::ofstream rep(base.string() + ".report.txt");
+-        rep << "unit " << stem << "\nimage base 0x" << std::hex << img.base << " size " << std::dec
+-            << img.bytes.size() << " bytes\nfunctions " << fns.size() << " (named " << named
++        rep << "unit " << stem << "\nimage base 0x" << std::hex << image_base << " size " << std::dec
++            << image_size << " bytes\nfunctions " << fns.size() << " (named " << named
+             << ")\ninstructions " << res.instructions << "\nnot lowered " << res.unlowered
+             << "\nfp runtime branches " << res.fp_runtime_branches << "\nunknown fpscr summaries "
+             << res.unknown_summaries << "\nswitch tables " << res.switches_recovered << " of "
+@@ -491,7 +419,6 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
+                  stem.c_str(), fns.size(), named, res.instructions, res.unlowered,
+                  res.fp_runtime_branches, res.fp_entry_clones, res.fp_clone_branches,
+                  res.switches_recovered, base.string().c_str());
+-    return 0;
+ }
+ 
+ int cmd_game(int argc, char** argv) {
+@@ -538,43 +465,20 @@ int cmd_game(int argc, char** argv) {
+         return 2;
+     }
+     std::filesystem::create_directories(out_dir);
+-    std::vector<std::uint32_t> seeds{to_link_space(cfg, cfg.entry)};
+-    for (std::uint32_t a : cfg.extra_functions) seeds.push_back(to_link_space(cfg, a));
+-    int rc = translate_view(cfg, img, seeds, cfg.id, out_dir, opt, cfg.symbols ? &syms : nullptr);
+-    // Relocated copies: the same bytes viewed at the address they execute from. A destination
+-    // that appears more than once (overlays) numbers its later units _2, _3, ...; the game's
+-    // CMakeLists derives the same names from the TOML.
+-    std::map<std::uint32_t, int> dest_count;
+-    for (const auto& rel : cfg.relocations) {
+-        const std::uint32_t off = rel.source - img.base;
+-        if (rel.source < img.base || off + rel.size > img.bytes.size()) {
+-            std::fprintf(stderr, "relocation source 0x%08x+0x%x is outside the image\n", rel.source,
+-                         rel.size);
+-            return 2;
+-        }
+-        dream::translator::Image view;
+-        view.base = (rel.dest & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u);
+-        view.bytes.assign(img.bytes.begin() + off, img.bytes.begin() + off + rel.size);
+-        char stem[80];
+-        const int nth = ++dest_count[rel.dest];
+-        if (nth == 1)
+-            std::snprintf(stem, sizeof stem, "%s_reloc_%08x", cfg.id.c_str(), rel.dest);
+-        else
+-            std::snprintf(stem, sizeof stem, "%s_reloc_%08x_%d", cfg.id.c_str(), rel.dest, nth);
+-        std::vector<std::uint32_t> seeds_r;
+-        for (std::uint32_t e : rel.entries)
+-            seeds_r.push_back((e & 0x1FFFFFFFu) | (cfg.link_address & 0xE0000000u));
+-        if (seeds_r.empty())
+-            seeds_r.push_back(view.base);
+-        dream::translator::EmitOptions view_opt = opt;
+-        view_opt.shards = 1;  // relocated copies are small; only the main unit is split
+-        if (rel.no_fold)
+-            view_opt.fold_literals = false;
+-        view_opt.overlay = rel.overlay;
+-        rc |= translate_view(cfg, view, seeds_r, stem, out_dir, view_opt,
+-                             cfg.symbols ? &syms : nullptr);
++    std::vector<dream::translator::GameUnit> units;
++    if (!dream::translator::translate_game(cfg, img, cfg.symbols ? &syms : nullptr, opt, units, err)) {
++        std::fprintf(stderr, "%s\n", err.c_str());
++        return 2;
+     }
+-    return rc;
++    for (const auto& u : units) {
++        for (const auto& f : u.functions)
++            if (!f.hook.empty())
++                std::printf("hook %s on 0x%08x (%s%s%s)\n", f.hook.c_str(), f.entry,
++                            f.hook_entry ? "entry" : "", f.hook_entry && f.hook_exit ? "+" : "",
++                            f.hook_exit ? "exit" : "");
++        write_unit(u, out_dir);
++    }
++    return 0;
+ }
+ 
+ }  // namespace
+diff --git a/include/dreamcomp/hook.h b/include/dreamcomp/hook.h
+index aaa8686..9eaac27 100644
+--- a/include/dreamcomp/hook.h
++++ b/include/dreamcomp/hook.h
+@@ -25,10 +25,21 @@
+ #include "dream/runtime/memory.h"
+ #include "dream/runtime/sh4/ctx.h"
+ 
++// With start-time translation (DREAM_JIT) the generated code finds the hooks by name at run time, and
++// a hook the config names but no source defines stops the start with an error.
++#ifdef DREAM_JIT
++#include "dream/jit/jit.h"
++#define DC_HOOK_REGISTER(symbol) \
++    static const dream::jit::HookSymbol dc_register_##symbol{#symbol, &dream::gen::symbol};
++#else
++#define DC_HOOK_REGISTER(symbol)
++#endif
++
+ #define DC_HOOK_ENTRY(name)                                                               \
+     namespace dream::gen {                                                                \
+     bool dream_hook_entry_##name(dream::sh4::Ctx& c, dream::Memory& m);                   \
+     }                                                                                     \
++    DC_HOOK_REGISTER(dream_hook_entry_##name)                                             \
+     bool dream::gen::dream_hook_entry_##name([[maybe_unused]] dream::sh4::Ctx& c,         \
+                                              [[maybe_unused]] dream::Memory& m)
+ 
+@@ -36,6 +47,7 @@
+     namespace dream::gen {                                                                \
+     void dream_hook_exit_##name(dream::sh4::Ctx& c, dream::Memory& m);                    \
+     }                                                                                     \
++    DC_HOOK_REGISTER(dream_hook_exit_##name)                                              \
+     void dream::gen::dream_hook_exit_##name([[maybe_unused]] dream::sh4::Ctx& c,          \
+                                             [[maybe_unused]] dream::Memory& m)
+ 
+-- 
+2.54.0 (Apple Git-157)
+

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 # Wie die SDL-Bibliothek, die ins Paket kommt: sonst verlangt das Programm ein neueres macOS als die Info.plist sagt.
 target=$(otool -l "$(brew --prefix)/opt/sdl3/lib/libSDL3.0.dylib" | awk '/minos/{print $2; exit}')
 cmake -S . -B build -DCMAKE_OSX_DEPLOYMENT_TARGET="$target" -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON \
-  -DDREAM_WERROR=OFF -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON -DDREAM_GEN_SHARDS=8
+  -DDREAM_WERROR=OFF -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON
 cmake --build build --target mspacman_boot
 app="dist/Ms. Pac-Man Maze Madness.app"; c="$app/Contents"; brew=$(brew --prefix)
 mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/vulkan/icd.d" "$c/Resources/game"
@@ -38,7 +38,7 @@ cat > "$c/Info.plist" <<P
 <key>CFBundleIdentifier</key><string>local.mspacman-recomp</string>
 <key>CFBundleName</key><string>Ms. Pac-Man Maze Madness</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>${min}</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
@@ -46,6 +46,8 @@ cat > "$c/Info.plist" <<P
 </dict></plist>
 P
 rmdir "$c/Resources/game" 2>/dev/null || true
+scripts/licenses.sh build "$c/Resources/licenses"
+cp -fL "$brew/opt/molten-vk/LICENSE" "$c/Resources/licenses/MoltenVK.txt"; cp -fL "$brew/opt/vulkan-loader/LICENSE.txt" "$c/Resources/licenses/Vulkan-loader.txt"
 for f in "$c"/Frameworks/*.dylib; do codesign -f -s - "$f" 2>/dev/null; done
 codesign -f -s - "$app" 2>/dev/null; codesign --verify --deep --strict "$app"
 touch "$app"  # Der Finder zeigt das Datum des Ordners, nicht das des Programms darin.

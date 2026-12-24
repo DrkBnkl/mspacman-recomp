@@ -1,12 +1,16 @@
 # Ms. Pac-Man Maze Madness: static recompilation for macOS, Steam Deck and Windows
 
 A native port of the Dreamcast game *Ms. Pac-Man Maze Madness* (USA, T1404N), made with
-[dreamcomp](https://github.com/cherryduck/dreamcomp): the game's SH-4 code is translated to C++ once and
-compiled natively; dreamcomp's runtime stands in for the graphics chip, the sound chip and the disc drive.
+[dreamcomp](https://github.com/cherryduck/dreamcomp): the game's SH-4 code is translated to native machine
+code; dreamcomp's runtime stands in for the graphics chip, the sound chip and the disc drive.
+
+The translation runs on your computer. At every start the program reads the game's code from your own disc
+image, translates all of it and compiles it in memory; nothing is written to disk. This takes about two seconds
+on an M1 Mac, before the game window opens.
 
 **This repository contains no game data**: no code, graphics or audio of the game. You need your own copy of
-the disc (USA, T1404N) as an image, both to build the program and to play. Built programs contain translated
-game code and must not be distributed.
+the disc (USA, T1404N) as an image to play. Building needs no disc, and the built programs contain no game code
+or game data either.
 
 ## What it adds
 
@@ -31,17 +35,13 @@ Builds run on a Mac with Apple silicon.
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 21 patches from `patches/` and builds a shared
-   libchdr, which step 3 uses to read `.chd` images:
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 22 patches from `patches/`, fetches the C
+   compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
+   libchdr, which the disc tools for development use:
 
        scripts/setup-engine.sh
 
-3. Unpack your own disc. This checks the image and writes the game's program file to `game/extracted/`,
-   where the translator reads it:
-
-       scripts/extract-disc.sh IMAGE.chd
-
-4. Build:
+3. Build:
 
        scripts/build-mac.sh      # Mac app, written to dist/
        scripts/build-deck.sh     # Steam Deck version, written to dist/mspacman-deck/
@@ -52,6 +52,9 @@ Builds run on a Mac with Apple silicon.
 
 The packages contain no disc image. The program asks for one in its start window. On the Steam Deck,
 `start.sh` starts the game directly if a matching `.chd` lies next to it.
+
+For development, `scripts/extract-disc.sh IMAGE.chd` unpacks your disc to `game/extracted/`. With `-DDREAM_JIT=OFF`
+CMake translates the game from there at build time instead. Such a program contains game code: do not distribute it.
 
 `extracted/`, `gen/`, `build*/`, `dist/` and disc images are in `.gitignore`. Keep them out of Git.
 
@@ -68,7 +71,7 @@ file. Once beforehand, in desktop mode on the Deck, set a password with `passwd`
 
     scripts/test.sh [IMAGE.chd]
 
-Runs all checks on the Mac, in about 70 seconds after the first build. Without an argument it looks for
+Runs all checks on the Mac, in a few minutes after the first build. Without an argument it looks for
 `Ms Pac-Man Maze Madness (US).chd` in the project folder. If the image or the unpacked levels (see
 [Random levels](docs/FINDINGS.md#random-levels-in-the-3d-worlds)) are missing, the checks that need them are skipped.
 

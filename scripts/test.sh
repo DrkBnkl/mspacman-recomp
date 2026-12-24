@@ -7,8 +7,8 @@ set -uo pipefail
 # Schlaeft der Mac ein, stehen die Laeufe still.
 [ -n "${WACH:-}" ] || ! command -v caffeinate > /dev/null || WACH=1 exec caffeinate -i "$0" "$@"
 cd "$(dirname "$0")/.."
-disc=${1:-Ms Pac-Man Maze Madness (US).chd}; frames=${BILDER:-6000}; out=work/test; plain=work/test-nohooks
-rm -rf "$out"; mkdir -p "$out" "$plain/game"
+disc=${1:-Ms Pac-Man Maze Madness (US).chd}; frames=${BILDER:-6000}; out=work/test
+rm -rf "$out"; mkdir -p "$out"
 bad=0; skipped=0
 ok()   { echo "  ok      $1"; }
 fail() { echo "  FEHLER  $1"; bad=$((bad + 1)); }
@@ -17,14 +17,11 @@ check() { local what=$1; shift; if "$@"; then ok "$what"; else fail "$what"; fi;
 
 echo "Bauen"
 flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=ON -DDREAM_WERROR=OFF)
-port=("${flags[@]}" -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON -DDREAM_GEN_SHARDS=8)
-# Vergleichsstand: dasselbe Programm ohne unsere Eingriffe, also mit leerem [hooks].
-for x in dreamcomp src CMakeLists.txt; do ln -sfn "$PWD/$x" "$plain/$x"; done
-ln -sfn "$PWD/game/extracted" "$plain/game/extracted"
-cmp -s game/CMakeLists.txt "$plain/game/CMakeLists.txt" || cp game/CMakeLists.txt "$plain/game/"
+port=("${flags[@]}" -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON)
+# Vergleichsstand: dasselbe Programm ohne unsere Eingriffe, also mit leerem [hooks]. Das Programm uebersetzt das Spiel
+# beim Start nach dieser Datei, ein zweiter Bau ist nicht noetig.
 sed -E '/^0x[0-9A-Fa-f]+ = "/d' game/mspacman.toml > "$out/nohooks.toml"
 if cmp -s game/mspacman.toml "$out/nohooks.toml"; then echo "Keine Hooks in game/mspacman.toml gefunden" >&2; exit 1; fi
-cmp -s "$out/nohooks.toml" "$plain/game/mspacman.toml" || cp "$out/nohooks.toml" "$plain/game/mspacman.toml"
 build() { # Name, Quelle, Bauordner, Ziel, Schalter
   local name=$1 src=$2 dir=$3 target=$4; shift 4
   { [ -f "$dir/build.ninja" ] || cmake -S "$src" -B "$dir" "$@"; } > "$out/build-$name.log" 2>&1 &&
@@ -32,7 +29,6 @@ build() { # Name, Quelle, Bauordner, Ziel, Schalter
   tail -20 "$out/build-$name.log" >&2; echo "Bau $name fehlgeschlagen" >&2; exit 1
 }
 build spiel . build mspacman_boot "${port[@]}"
-build ohne-eingriffe "$plain" "$plain/build" mspacman_boot "${port[@]}"
 build engine dreamcomp/engine build-tests all "${flags[@]}" -DDREAM_BUILD_TESTS=ON
 for t in neighbours random_levels new_maze; do
   c++ -std=c++20 -O2 -Isrc -Idreamcomp/engine/runtime/include tests/${t}_test.cpp -o "$out/$t" 2> "$out/$t.build" ||
@@ -70,7 +66,7 @@ else
       --rtc-seed 1000000 --max-frames "$frames" --press "$keys" --write-hash "$out/$1.hash" --report "$out/$1.rep" > "$out/$1.log" 2>&1
   }
   pids=()
-  run ohne "$plain/build/game/mspacman" "$plain/game/mspacman.toml" & pids+=($!)
+  run ohne build/game/mspacman "$out/nohooks.toml" & pids+=($!)
   for n in standard standard2 original vierdrei; do run $n build/game/mspacman game/mspacman.toml & pids+=($!); done
   i=0
   for n in ohne standard standard2 original vierdrei; do

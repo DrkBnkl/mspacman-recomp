@@ -25,6 +25,7 @@ are changes to dreamcomp and are under the same license.
 | Zstandard 1.5.7 (via libchdr) | BSD or GPL-2.0, at your choice | part of libchdr |
 | dr_flac 0.13.4 (via libchdr) | public domain or MIT-0, at your choice | part of libchdr |
 | toml++ | MIT | part of dreamcomp |
+| [TinyCC](https://github.com/TinyCC/tinycc), commit `09f3b967` | LGPL-2.1 | fetched by `scripts/setup-engine.sh`; compiles the translated game in memory at start |
 | RmlUi 6.3 | MIT | downloaded during the build |
 | FreeType 2.14.3 | FreeType License or GPL-2.0, at your choice; used here under GPL-2.0 | downloaded during the build |
 
@@ -32,11 +33,13 @@ are changes to dreamcomp and are under the same license.
 
 | Component | License | Package |
 |---|---|---|
-| SDL3 | zlib | Mac (from Homebrew), Steam Deck (3.4.18, built in the container) |
-| Vulkan loader | Apache-2.0 | Mac (from Homebrew); on the Steam Deck the system provides it |
+| SDL3 | zlib | Mac (from Homebrew), Steam Deck (3.4.18, built in the container), Windows (3.4.18, official package) |
+| Vulkan loader | Apache-2.0 | Mac (from Homebrew); on the Steam Deck and Windows the system provides it |
 | MoltenVK | Apache-2.0 | Mac (from Homebrew) |
-| Inter 4.1 (font) | SIL Open Font License 1.1 | both |
-| PromptFont 1.10 (font) | SIL Open Font License 1.1 | both |
+| Inter 4.1 (font) | SIL Open Font License 1.1 | all |
+| PromptFont 1.10 (font) | SIL Open Font License 1.1 | all |
+
+The packages carry the license texts in the folder `licenses` (Mac: `Contents/Resources/licenses`).
 
 ## Used only for tests
 

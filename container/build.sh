@@ -2,14 +2,10 @@
 # Laeuft im Container (scripts/build-deck.sh ruft es auf). /src ist das Projekt.
 set -euo pipefail
 B=/src/build-deck
-cmake -S /src/dreamcomp/engine -B $B/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DDREAM_RENDERER=OFF \
-  -DDREAM_BUILD_TESTS=OFF -DDREAM_WERROR=OFF > $B-host.log 2>&1 || { tail -30 $B-host.log; exit 1; }
-T=$(ninja -C $B/host -t targets all | sed -n 's/^\(.*dream-translate\): .*EXECUTABLE.*/\1/p' | head -1)
-cmake --build $B/host --target "$T" >> $B-host.log 2>&1 || { tail -30 $B-host.log; exit 1; }
 cmake -S /src -B $B/target -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE=/src/container/amd64.cmake -DDREAM_TRANSLATE_EXECUTABLE=$B/host/$T \
+  -DCMAKE_TOOLCHAIN_FILE=/src/container/amd64.cmake \
   -DDREAM_RENDERER=ON -DDREAM_WERROR=OFF -DDREAM_BUILD_TESTS=OFF -DDREAM_DEV_INTERPRETER=ON \
-  -DDREAM_GEN_SHARDS=8 -DCMAKE_CXX_FLAGS="-march=x86-64-v3" -DCMAKE_C_FLAGS="-march=x86-64-v3" \
+  -DCMAKE_CXX_FLAGS="-march=x86-64-v3" -DCMAKE_C_FLAGS="-march=x86-64-v3" \
   -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -Wl,-rpath,'\$ORIGIN/lib'"
 cmake --build $B/target --target mspacman_boot -j "${JOBS:-5}"
 # Paket zusammenstellen: Programm, Oberflaeche, Konfiguration, SDL3. Keine Spieldaten.
@@ -18,6 +14,7 @@ mkdir -p $P/lib
 x86_64-linux-gnu-strip -o $P/mspacman $B/target/game/mspacman
 cp -r $B/target/game/frontend $P/
 cp /src/game/mspacman.toml $P/
+bash /src/scripts/licenses.sh $B/target $P/licenses
 if [ -d /src/dist-music ]; then mkdir -p $P/music; cp /src/dist-music/track*.flac $P/music/; else echo "no replacement music"; fi
 cp -L /usr/lib/x86_64-linux-gnu/libSDL3.so.0 $P/lib/
 cat > $P/start.sh <<'S'

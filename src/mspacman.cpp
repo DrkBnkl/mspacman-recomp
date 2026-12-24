@@ -8,6 +8,7 @@
 #include "dreamcomp/hook.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
+#include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/system.h"
 #include "new_maze.h"
 #include "neighbours.h"
@@ -227,10 +228,6 @@ DC_HOOK_EXIT(perspective) {
 // Der Bereich nebenan: src/neighbours.h. Die Levelschleife laesst in jedem Bild weiterladen (0x8C065B40);
 // ist etwas Neues zu laden, tritt der Bereichslader des Spiels an die Stelle dieses Aufrufs. Er endet
 // selbst mit demselben Aufruf.
-namespace dream::gen {
-void fn_8c06c940(dream::sh4::Ctx& c, dream::Memory& m);
-void fn_8c0b6f80(dream::sh4::Ctx& c, dream::Memory& m);
-}
 DC_HOOK_ENTRY(load_on) {
     if (c.pr != 0x8C0B5C06 || m.read32(kDemo) || (g_squeeze == 1.0f && g_neighbours.rest()))
         return false;
@@ -239,7 +236,7 @@ DC_HOOK_ENTRY(load_on) {
         return false;
     c.r[4] = m.read32(m.read32(0x8C151FFC) + 8) >> 16;
     c.r[5] = sub;
-    fn_8c0b6f80(c, m);
+    dream::sh4::call_indirect(c, m, 0x8c0b6f80);
     return true;
 }
 DC_HOOK_ENTRY(load_area) {
@@ -286,7 +283,7 @@ DC_HOOK_ENTRY(draw_level) {
         m.write32(kLevel, level);
         entering = busy = true;
         const std::uint32_t pr = c.pr;
-        dream::gen::fn_8c06c940(c, m);
+        dream::sh4::call_indirect(c, m, 0x8c06c940);
         c.pr = pr;
         restore();
     });
@@ -523,4 +520,39 @@ DC_HOOK_ENTRY(mix_pcm) {
     }
     c.r[0] = 1;  // zu Ende: der Aufrufer raeumt die Stimme ab
     return true;
+}
+
+// Warteschleifen. Das Spiel fragt je Bild zehntausendmal, ob das naechste Bild oder der CD-Befehl fertig ist. Aendern
+// kann das nur ein Geraet, und Geraete melden sich fruehestens beim Takt next_event. Eine Runde kostet immer gleich viele
+// Takte, also werden alle Runden bis dahin auf einmal gerechnet; die letzte laeuft normal und setzt die Register.
+// Die letzte Abfrage der letzten uebersprungenen Runde liegt zwei Takte vor ihrem Ende und muss vor next_event liegen.
+// Zaehlt die Engine jeden Schreibzugriff mit (--write-hash), laeuft jede Runde einzeln.
+static std::uint32_t idleRounds(const dream::sh4::Ctx& c, const dream::Memory& m, std::uint32_t period) {
+    if (!m.fast_stores || c.cycles >= c.next_event)
+        return 0;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>((c.next_event - c.cycles + 1) / period, 1u << 24));
+}
+DC_HOOK_ENTRY(wait_frame) {  // Schleife 0x8C03B81A: [r15] zeigt auf den Zaehler bis zum Abbruch, [r15+4] auf den Bildzaehler
+    if (c.pr != 0x8C03B81E || c.r[4] != 7 || m.read32(0x8C2DD420 + 7 * 8) != 0x8C03E7E0 || m.read32(m.read32(c.r[15] + 4)) != c.r[14])
+        return false;
+    const std::uint32_t counter = m.read32(c.r[15]), left = m.read32(counter);
+    if (left < 2)
+        return false;
+    const std::uint32_t n = std::min(idleRounds(c, m, 34), left - 1);
+    if (n) {
+        m.write32(counter, left - n);
+        c.cycles += std::uint64_t{34} * n;
+    }
+    return false;
+}
+DC_HOOK_ENTRY(wait_status) {  // Schleifen 0x8C0FAA84 und 0x8C0FAD0E: bis der Zustand 1 oder 5 ist
+    if ((c.pr != 0x8C0FAA88 && c.pr != 0x8C0FAD12) || !c.r[4])
+        return false;
+    const bool busy = m.read16(c.r[4] + 76) != 0;
+    const std::uint32_t state = busy ? m.read16(c.r[4] + 80) : 0;
+    if (state != 1 && state != 5) {
+        const std::uint32_t period = busy ? 20 : 17;
+        c.cycles += std::uint64_t{period} * idleRounds(c, m, period);
+    }
+    return false;
 }

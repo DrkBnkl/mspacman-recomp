@@ -35,6 +35,8 @@ dest = 0x8C000600
 
 # Breitbild, Spielhilfen und Soundeffekte, siehe src/mspacman.cpp
 [hooks]
+0x8C040620 = "wait_frame@entry"
+0x8C0475F4 = "wait_status@entry"
 0x8C065B40 = "load_on@entry"
 0x8C067040 = "level_textures@entry"
 0x8C06C940 = "draw_level@entry"

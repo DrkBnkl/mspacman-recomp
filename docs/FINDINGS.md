@@ -1,4 +1,4 @@
-# Status and findings (2026-12-23)
+# Status and findings (2026-12-24)
 
 ## Status
 - **macOS (M1):** runs. `scripts/build-mac.sh` creates `dist/Ms. Pac-Man Maze Madness.app`.
@@ -18,8 +18,31 @@
 - Saving and loading work on the Mac (see the test pass below). A full or missing card and saving on the Deck are not tested.
 - Standby and wake-up on the Deck are not tested. Frame times there were only measured without a visible picture and only at the start of the game.
 - `dreamcomp/tools/audit.py all`: seven changed engine files are missing from `dreamcomp/docs/engine-changes.md`.
-- The packages lack the license texts of dreamcomp and its libraries (only those of the fonts are included). This matters once a package is passed on.
 - Widescreen: the backdrop of the title screen ends at the sides, barely visible at 16:9 and clearly visible at 21:9 (black).
+
+## Translation at start (2026-12-24)
+The program no longer contains translated game code. At start it translates the boot file from the player's disc and compiles it in memory with TinyCC
+(patch 0022, described in `dreamcomp/docs/start-time-translation.md`). The version before, translated at build time, was the reference:
+- 3,500 frames, title to first level: the checksum of every frame is the same on the Mac, under Linux (container) and under Windows (Wine).
+- Without checksums, stopped at frames 1,300, 2,000, 3,400 and 3,500: same sound RAM, same audio output, same run report; at 2,000 and 3,400 also
+  compared and the same: all 16 MB of main memory.
+- The translator's output is unchanged by the changes made for speed (all generated files identical).
+
+| 3,500 frames as fast as possible, M1 | Computing time |
+|---|---|
+| translated at build time, clang `-O1` | 16.3 s |
+| translated at start, first attempt | 56.7 s |
+| task switches jump over the generated frames instead of unwinding them, RAM access without a call | 30.1 s |
+| waiting loops skipped | 12.4 s |
+
+- Task switches: 88 per frame. A C++ exception through code that belongs to no loaded file costs about 40 microseconds on macOS.
+- Waiting loops: per frame the game asks about 60,000 times whether the next frame has begun (0x8C03B81A) and about 10,000 times whether a
+  CD command is done (0x8C0FAA84, 0x8C0FAD0E). Only a device can change the answer, so all rounds up to the next device event are
+  accounted for at once (`wait_frame`, `wait_status` in `src/mspacman.cpp`). With `--write-hash` every round runs.
+- Later levels, reached through the level selection with "All levels open" (2nd, 5th, 10th, 13th, 15th and 19th after the first): at least 1,300
+  frames in each give the same main memory, sound RAM, audio output and run report as the version before. At the 10th the new version
+  needs about 20 % more processor cycles (81 instead of 67 billion for 5,300 frames), still more than three times faster than real time.
+- Start: 2.0 s on the M1 (analysis 0.9, compiler 0.9), 3 s in the x86 containers. Not measured on a real Deck or Windows machine.
 
 ## Test pass (2026-12-23, Mac)
 `scripts/test.sh` repeats the identical runs, the comparison with the build without our changes, and all unit tests (about 70 s after
@@ -267,6 +290,7 @@ computes correctly; the flaw is in the original code of the Dreamcast version:
 26. The open menu pauses the game (`guest_paused`); the still picture shows changed settings at once.
 27. Audio buffer: it started empty and filled at only 0.5 % (7 samples after 6 s, 2400 of 3072 after 35 s); every hitch caused a crackle.
     Now it starts full, also after a pause. `DREAM_AUDIO_TRACE=1` shows the fill level and dropouts.
+28. Translation at start (`DREAM_JIT`), see above.
 
 ## Toy look
 - Everything with 1/w >= 0.2 is on-screen display (points, compass, energy, text), also in the opaque list. The world
