@@ -1,5 +1,7 @@
 # Ms. Pac-Man Maze Madness: native port for macOS, Steam Deck and Windows
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 An unofficial port of the Dreamcast game *Ms. Pac-Man Maze Madness* that runs as a normal program, with
 widescreen, higher resolution, random mazes and more.
 
@@ -70,7 +72,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.1 only in a container |
+| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.2 only in a container |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
@@ -104,7 +106,7 @@ AppImage is the program itself.
 AppImage, the game starts directly in full screen, without the start window.
 
 **With [RecompLauncher](https://recomplauncher.com):** the packages contain a `recomplauncher.json`. The launcher asks
-for your disc image and starts the game with it. Settings and the memory card then lie in the launcher's folder for the
+for your disc image and starts the game with it; the main settings can be changed on the game's page. Settings and the memory card then lie in the launcher's folder for the
 game (`recompdata`), not in the usual one; the two are separate.
 
 Settings and saved games are kept here:
