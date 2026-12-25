@@ -7,7 +7,7 @@ if [ -n "$APPIMAGE" ]; then
   for d in "$(dirname "$APPIMAGE")"/*.chd; do
     [ -f "$d" ] || continue
     "$game" --window --set fullscreen=true --disc "$d"; code=$?
-    [ $code -eq 2 ] || exit $code  # 2: this image does not fit, try the next one
+    case $code in 2|3) ;; *) exit $code ;; esac  # 2 and 3: this image does not fit, try the next one
   done
 fi
 if [ "$SteamDeck" = 1 ]; then exec "$game" --launcher --set fullscreen=true; fi
