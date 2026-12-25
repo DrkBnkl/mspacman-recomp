@@ -12,10 +12,233 @@
     }
   ],
   "start": {
-    "program": ["mspacman.exe", "Ms. Pac-Man Maze Madness.app", "MsPacMan-Linux-x86_64.AppImage"],
+    "program": ["mspacman.exe", "Ms. Pac-Man Maze Madness.app", "MsPacMan-Linux-x86_64.AppImage", "AppRun"],
     "args": ["--window", "--disc", "{input:game}"]
   },
-  "saves": ["{data}/vmu_a1.bin", "{data}/settings.ini"],
+  "saves": ["{data}/vmu_a1.bin", "{data}/settings.ini", "{data}/bindings.txt"],
+  "config": [{ "id": "main", "format": "ini", "file": [{ "path": "{data}/settings.ini" }] }],
+  "settings": [
+    {
+      "id": "play_original",
+      "label": "Play All Original",
+      "group": "Game",
+      "help": "Everything as on the Dreamcast: picture, sound and levels. Your other settings are kept and come back when you switch this off.",
+      "choices": [
+        {"label": "Off", "set": {"play_original": "false"}},
+        {"label": "On", "set": {"play_original": "true"}}
+      ],
+      "defaults": {"play_original": "false"}
+    },
+    {
+      "id": "play_pacman",
+      "label": "Play as Pac-Man",
+      "group": "Game",
+      "help": "Films, voices and menu pictures still show Ms. Pac-Man.",
+      "choices": [
+        {"label": "Off", "set": {"play_pacman": "false"}},
+        {"label": "On", "set": {"play_pacman": "true"}}
+      ],
+      "defaults": {"play_pacman": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "random_levels",
+      "label": "Random Levels",
+      "group": "Game",
+      "help": "0 is off. Each number moves the dots and closes paths in its own way; every dot can still be reached.",
+      "slider": {"key": "random_levels", "min": 0, "max": 12, "step": 1, "format": "%.0f"},
+      "defaults": {"random_levels": "0"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "new_mazes",
+      "label": "New Mazes",
+      "group": "Game",
+      "help": "Experimental, 0 is off. Worlds built from plain blocks get a completely new main maze.",
+      "slider": {"key": "new_mazes", "min": 0, "max": 12, "step": 1, "format": "%.0f"},
+      "defaults": {"new_mazes": "0"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "scale",
+      "label": "Resolution",
+      "group": "Picture",
+      "help": "Higher is sharper and needs a faster graphics card.",
+      "choices": [
+        {"label": "Original (640×480)", "set": {"scale": "1"}},
+        {"label": "2x", "set": {"scale": "2"}},
+        {"label": "3x", "set": {"scale": "3"}},
+        {"label": "4x", "set": {"scale": "4"}},
+        {"label": "5x", "set": {"scale": "5"}},
+        {"label": "6x", "set": {"scale": "6"}},
+        {"label": "7x", "set": {"scale": "7"}},
+        {"label": "8x", "set": {"scale": "8"}}
+      ],
+      "defaults": {"scale": "2"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "group": "Picture",
+      "help": "Fill the Window shows more of the world at the sides. Nothing is stretched.",
+      "choices": [
+        {"label": "Fill the Window", "set": {"aspect": "expanded"}},
+        {"label": "Original (4:3)", "set": {"aspect": "original"}}
+      ],
+      "defaults": {"aspect": "expanded"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "fullscreen",
+      "label": "Window Mode",
+      "group": "Picture",
+      "help": "Big Picture mode always starts in full screen.",
+      "choices": [
+        {"label": "Window", "set": {"fullscreen": "false"}},
+        {"label": "Full Screen", "set": {"fullscreen": "true"}}
+      ],
+      "defaults": {"fullscreen": "false"}
+    },
+    {
+      "id": "fps",
+      "label": "Frame Rate",
+      "group": "Picture",
+      "help": "Auto adds in-between frames on displays of 120 Hz or more. The game itself always runs at 60.",
+      "choices": [
+        {"label": "Auto", "set": {"fps": "auto"}},
+        {"label": "120", "set": {"fps": "120"}},
+        {"label": "60", "set": {"fps": "60"}}
+      ],
+      "defaults": {"fps": "auto"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "look",
+      "label": "Look",
+      "group": "Picture",
+      "help": "Shows the world like a small model on a table. Needs a faster graphics card.",
+      "choices": [
+        {"label": "Original", "set": {"look": "original"}},
+        {"label": "Miniature", "set": {"look": "miniature"}},
+        {"label": "Toy", "set": {"look": "toy"}}
+      ],
+      "defaults": {"look": "original"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "screen",
+      "label": "Screen Effect",
+      "group": "Picture",
+      "choices": [
+        {"label": "Off", "set": {"screen": "off"}},
+        {"label": "Scanlines", "set": {"screen": "scanlines"}},
+        {"label": "VGA Monitor", "set": {"screen": "monitor"}},
+        {"label": "Trinitron", "set": {"screen": "trinitron"}},
+        {"label": "Television", "set": {"screen": "television"}},
+        {"label": "Arcade", "set": {"screen": "arcade"}},
+        {"label": "Video Cable", "set": {"screen": "composite"}},
+        {"label": "Handheld", "set": {"screen": "lcd"}},
+        {"label": "Black & White", "set": {"screen": "mono"}}
+      ],
+      "defaults": {"screen": "off"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "tv_frame",
+      "label": "TV Frame",
+      "group": "Picture",
+      "help": "Looks best with the original aspect ratio.",
+      "choices": [
+        {"label": "Off", "set": {"tv_frame": "off"}},
+        {"label": "Wooden TV", "set": {"tv_frame": "wood"}},
+        {"label": "Black TV", "set": {"tv_frame": "black"}},
+        {"label": "Arcade Cabinet", "set": {"tv_frame": "arcade"}}
+      ],
+      "defaults": {"tv_frame": "off"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "volume",
+      "label": "Master Volume",
+      "group": "Sound",
+      "slider": {"key": "volume", "min": 0, "max": 100, "step": 5, "format": "%.0f"},
+      "defaults": {"volume": "100"}
+    },
+    {
+      "id": "effects",
+      "label": "Sound Effects",
+      "group": "Sound",
+      "help": "Soft effects no longer pile up on top of each other.",
+      "choices": [
+        {"label": "Soft", "set": {"effects": "soft"}},
+        {"label": "Original", "set": {"effects": "original"}}
+      ],
+      "defaults": {"effects": "soft"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "assist_damage",
+      "label": "Half Damage",
+      "group": "Help and Cheats",
+      "help": "Hits cost half as much energy.",
+      "choices": [
+        {"label": "Off", "set": {"assist_damage": "false"}},
+        {"label": "On", "set": {"assist_damage": "true"}}
+      ],
+      "defaults": {"assist_damage": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "assist_recover",
+      "label": "Energy Recovers",
+      "group": "Help and Cheats",
+      "help": "Lost energy slowly comes back while you play.",
+      "choices": [
+        {"label": "Off", "set": {"assist_recover": "false"}},
+        {"label": "On", "set": {"assist_recover": "true"}}
+      ],
+      "defaults": {"assist_recover": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "cheat_energy",
+      "label": "Endless Energy",
+      "group": "Help and Cheats",
+      "choices": [
+        {"label": "Off", "set": {"cheat_energy": "false"}},
+        {"label": "On", "set": {"cheat_energy": "true"}}
+      ],
+      "defaults": {"cheat_energy": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "cheat_lives",
+      "label": "Endless Lives",
+      "group": "Help and Cheats",
+      "choices": [
+        {"label": "Off", "set": {"cheat_lives": "false"}},
+        {"label": "On", "set": {"cheat_lives": "true"}}
+      ],
+      "defaults": {"cheat_lives": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
+      "id": "all_levels",
+      "label": "All Levels Open",
+      "group": "Help and Cheats",
+      "choices": [
+        {"label": "Off", "set": {"all_levels": "false"}},
+        {"label": "On", "set": {"all_levels": "true"}}
+      ],
+      "defaults": {"all_levels": "false"},
+      "when": {"play_original": "false"}
+    }
+  ],
+  "exit_codes": {
+    "2": "The game could not start. Check that every file of your disc image is there and that your graphics driver supports Vulkan.",
+    "20": "This disc image is another version of the game. You need the USA Dreamcast version, product number T1404N."
+  },
   "system": {
     "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.1" } },
     "linux": { "glibc": "2.36", "graphics": { "vulkan": "1.1" } },
