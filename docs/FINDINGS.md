@@ -1,9 +1,11 @@
-# Status and findings (2026-12-24)
+# Status and findings (2026-12-25)
 
 ## Status
 - **macOS (M1):** runs. `scripts/build-mac.sh` creates `dist/Ms. Pac-Man Maze Madness.app`.
-- **Steam Deck:** `scripts/build-deck.sh` creates `dist/mspacman-deck/`. Tested in an x86-64 Debian container
-  (Rosetta, software Vulkan). Copied to a real Deck (`scripts/deploy-deck.sh`) and played there.
+- **Linux, Steam Deck** (2026-12-25): `scripts/build-linux.sh` creates the AppImage `dist/MsPacMan-Linux-x86_64.AppImage`, which needs glibc 2.36.
+  Tested in an x86-64 Debian container (Rosetta, software Vulkan). An earlier version, still a folder, was played on a real Deck.
+- **RecompLauncher** (2026-12-25): the packages contain `recomplauncher.json`. With `RECOMPLAUNCHER_DATA` set, settings and memory card go to that
+  folder; checked by hand, not with the launcher itself.
 - **Windows** (2026-12-24): `scripts/build-windows.sh` creates `dist/mspacman-windows/`, cross-compiled with mingw-w64. Checked under Wine
   only: 3,500 frames from the title to the first level have the same checksums as on the Mac, and the start window and the opening videos
   appear through software Vulkan. Not tried on a real Windows machine.

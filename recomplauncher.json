@@ -1,0 +1,24 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Ms. Pac-Man Maze Madness (Dreamcast)",
+  "repo": "DrkBnkl/mspacman-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image of the USA Dreamcast version (T1404N): a .chd, or the .gdi or .cue file with its tracks beside it.",
+      "help": "Releases from other regions and the PlayStation or Nintendo 64 versions do not work. The game checks the image when it starts.",
+      "formats": [{ "type": "file", "extensions": ["chd", "gdi", "cue"] }]
+    }
+  ],
+  "start": {
+    "program": ["mspacman.exe", "Ms. Pac-Man Maze Madness.app", "MsPacMan-Linux-x86_64.AppImage"],
+    "args": ["--window", "--disc", "{input:game}"]
+  },
+  "saves": ["{data}/vmu_a1.bin", "{data}/settings.ini"],
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.1" } },
+    "linux": { "glibc": "2.36", "graphics": { "vulkan": "1.1" } },
+    "macos": { "version": "27" }
+  }
+}

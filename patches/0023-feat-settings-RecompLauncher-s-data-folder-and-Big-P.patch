@@ -1,0 +1,44 @@
+From fa3740b1cb757a03b36569279441ae0e58e44085 Mon Sep 17 00:00:00 2001
+From: mspacman-recomp <mspacman-recomp@example.invalid>
+Date: Fri, 25 Dec 2026 12:46:06 +0100
+Subject: [PATCH] feat(settings): RecompLauncher's data folder and Big Picture
+ mode
+
+---
+ src/core.cpp     | 5 ++++-
+ src/settings.cpp | 3 +++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/core.cpp b/src/core.cpp
+index 3b14d44..9286876 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -385,7 +385,10 @@ public:
+             args.push_back("--render-aspect");
+             args.push_back(std::to_string(aspect));
+         }
+-        if (g_settings.get_bool("fullscreen", false) && !has_flag(args, "--fullscreen"))
++        // Started from RecompLauncher's Big Picture mode: full screen, without changing the setting.
++        const char* mode = std::getenv("RECOMPLAUNCHER_MODE");
++        if ((g_settings.get_bool("fullscreen", false) || (mode && std::string(mode) == "bigpicture")) &&
++            !has_flag(args, "--fullscreen"))
+             args.push_back("--fullscreen");
+         // Frame rate (docs/INTERPOLATION.md): auto blends a frame between game frames on displays
+         // above 60 Hz; 120 forces it; 60 is the game's own rate only.
+diff --git a/src/settings.cpp b/src/settings.cpp
+index 7120ab5..4e959d2 100644
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -20,6 +20,9 @@ std::string trim(const std::string& s) {
+ }  // namespace
+ 
+ std::filesystem::path default_config_dir(const std::string& port_id) {
++    // RecompLauncher gives each game a folder of its own for settings and saves.
++    if (const char* data = std::getenv("RECOMPLAUNCHER_DATA"); data && *data)
++        return data;
+     std::filesystem::path base;
+ #if defined(_WIN32)
+     if (const char* appdata = std::getenv("APPDATA"))
+-- 
+2.54.0 (Apple Git-157)
+

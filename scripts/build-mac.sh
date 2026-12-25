@@ -38,7 +38,7 @@ cat > "$c/Info.plist" <<P
 <key>CFBundleIdentifier</key><string>local.mspacman-recomp</string>
 <key>CFBundleName</key><string>Ms. Pac-Man Maze Madness</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>${min}</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
@@ -52,4 +52,5 @@ for f in "$c"/Frameworks/*.dylib; do codesign -f -s - "$f" 2>/dev/null; done
 codesign -f -s - "$app" 2>/dev/null; codesign --verify --deep --strict "$app"
 touch "$app"  # Der Finder zeigt das Datum des Ordners, nicht das des Programms darin.
 if find "$app" -iname '*.chd' -o -iname '1ST_READ*' | grep -q .; then echo "Spieldaten im Paket!" >&2; exit 1; fi
+cp -f recomplauncher.json dist/   # liegt im Zip neben der App
 echo "fertig: $app"

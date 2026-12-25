@@ -19,6 +19,6 @@ $G-strip -o $P/mspacman.exe $B/target/game/mspacman.exe
 cp -r $B/target/game/frontend $P/; cp /src/game/mspacman.toml $P/
 bash /src/scripts/licenses.sh $B/target $P/licenses
 if [ -d /src/dist-music ]; then mkdir -p $P/music; cp /src/dist-music/track*.flac $P/music/; else echo "no replacement music"; fi
-cp /opt/sdl/SDL3-*/$G/bin/SDL3.dll $P/
+cp /opt/sdl/SDL3-*/$G/bin/SDL3.dll /src/recomplauncher.json $P/
 printf 'Ms. Pac-Man Maze Madness for Windows (10 version 1903 or later, 64-bit,\r\nprocessor with AVX2, graphics driver with Vulkan)\r\n\r\nStart mspacman.exe and choose your own disc image (USA, T1404N, .chd).\r\nWindows may warn about an unknown publisher: "More info" > "Run anyway".\r\nEsc opens the menu.\r\n' > $P/README.txt
 $G-objdump -p $P/mspacman.exe | grep "DLL Name"

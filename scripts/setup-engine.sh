@@ -22,4 +22,4 @@ $tcc/c2str.exe $tcc/include/tccdefs.h $tcc/tccdefs_.h
 cmake -S engine/third_party/libchdr -B engine/third_party/libchdr/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DINSTALL_STATIC_LIBS=OFF -DWITH_SYSTEM_ZLIB=OFF > /dev/null
 cmake --build engine/third_party/libchdr/build > /dev/null
-echo "done; next: scripts/build-mac.sh, scripts/build-deck.sh or scripts/build-windows.sh"
+echo "done; next: scripts/build-mac.sh, scripts/build-linux.sh or scripts/build-windows.sh"

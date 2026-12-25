@@ -70,8 +70,8 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | SteamOS with glibc 2.38 or later | An earlier version was played on a Deck; 0.2.0 only in a container |
-| **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.38 or later | Only in a container |
+| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.1 only in a container |
+| **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
 ### What you do not need
@@ -83,23 +83,29 @@ This project does not provide disc images and does not say where to get them. Pl
 ## Installing and starting
 
 Download the package for your system from the
-[releases page](https://github.com/DrkBnkl/mspacman-recomp/releases) and unpack it.
+[releases page](https://github.com/DrkBnkl/mspacman-recomp/releases). Unpack the zip files; the
+AppImage is the program itself.
 
 | System | File | Start |
 |---|---|---|
 | macOS | `MsPacMan-macOS-AppleSilicon.zip` | `Ms. Pac-Man Maze Madness.app` |
-| Steam Deck, Linux | `MsPacMan-Linux-SteamDeck.tar.gz` | `start.sh` |
+| Steam Deck, Linux | `MsPacMan-Linux-x86_64.AppImage` | the file itself, once it is marked as executable |
 | Windows | `MsPacMan-Windows.zip` | `mspacman.exe` |
 
 1. Start the program. It is not signed by a registered developer, so the system may block it the first time:
    - macOS: System Settings > Privacy & Security > "Open Anyway"
    - Windows: "More info" > "Run anyway"
+   - Linux: right-click > Properties > Permissions > "Is executable", or `chmod +x MsPacMan-Linux-x86_64.AppImage`
 2. Choose your disc image in the start window. The program checks it and remembers it.
 3. Start the game. Each start takes a few seconds (about two on an M1), because the program first translates the
    game from your disc image.
 
-**Steam Deck:** unpack the package in desktop mode and add `start.sh` to Steam as a non-Steam game. If your `.chd`
-lies next to `start.sh`, the game starts directly, without the start window.
+**Steam Deck:** in desktop mode, add the AppImage to Steam as a non-Steam game. If your `.chd` lies next to the
+AppImage, the game starts directly in full screen, without the start window.
+
+**With [RecompLauncher](https://recomplauncher.com):** the packages contain a `recomplauncher.json`. The launcher asks
+for your disc image and starts the game with it. Settings and the memory card then lie in the launcher's folder for the
+game (`recompdata`), not in the usual one; the two are separate.
 
 Settings and saved games are kept here:
 
@@ -130,7 +136,7 @@ none are included. The files must be 16 bit, 44.1 kHz, stereo:
 - Name them `trackNN.flac`, where NN is the number of the CD track. The songs are tracks 4 to 18; see the
   [track table](docs/PLAN.md#cd-music-measured).
 - The optional tag `LOOPSTART` sets the point, in samples, to which the music jumps back when it repeats.
-- Put them in a folder `music/` next to the program or in the settings folder
+- Put them in a folder `music/` next to the program (not with the AppImage) or in the settings folder
   (macOS: `~/Library/Application Support/dreamcomp/mspacman/`, Linux: `~/.config/dreamcomp/mspacman/`,
   Windows: `%APPDATA%\dreamcomp\mspacman\`).
   If both exist, the one next to the program is used.
@@ -160,7 +166,7 @@ Building needs no disc, and the built programs contain no game code or game data
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 22 patches from `patches/`, fetches the C
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 23 patches from `patches/`, fetches the C
    compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
    libchdr, which the disc tools for development use:
 
@@ -169,14 +175,15 @@ Building needs no disc, and the built programs contain no game code or game data
 3. Build:
 
        scripts/build-mac.sh      # Mac app, written to dist/
-       scripts/build-deck.sh     # Steam Deck version, written to dist/mspacman-deck/
+       scripts/build-linux.sh    # AppImage for Linux and the Steam Deck, written to dist/
        scripts/build-windows.sh  # Windows version, written to dist/mspacman-windows/
 
-   `build-deck.sh` and `build-windows.sh` cross-compile in Debian containers and need Apple's `container` tool.
+   `build-linux.sh` and `build-windows.sh` cross-compile in Debian containers and need Apple's `container` tool.
    The Windows version needs Windows 10 (1903 or later), a processor with AVX2 and a Vulkan driver.
 
-The packages contain no disc image. The program asks for one in its start window. On the Steam Deck,
-`start.sh` starts the game directly if a matching `.chd` lies next to it.
+The packages contain no disc image. The program asks for one in its start window. The AppImage
+starts the game directly if a matching `.chd` lies next to it. It also runs unpacked (`--appimage-extract`, then
+`squashfs-root/AppRun`).
 
 For development, `scripts/extract-disc.sh IMAGE.chd` unpacks your disc to `game/extracted/`. With `-DDREAM_JIT=OFF`
 CMake translates the game from there at build time instead. Such a program contains game code: do not distribute it.
@@ -187,10 +194,10 @@ CMake translates the game from there at build time instead. Such a program conta
 
     scripts/deploy-deck.sh [deck@steamdeck]
 
-This copies `dist/mspacman-deck/` and the `.chd` images in the project folder to `~/Games/mspacman-deck` over
+This copies the AppImage and the `.chd` images in the project folder to `~/Games/mspacman` over
 SSH. Images with `(EU)` in the name are skipped, because the EU release does not have the matching program
 file. Once beforehand, in desktop mode on the Deck, set a password with `passwd` and run
-`sudo systemctl enable --now sshd`. Then add `start.sh` to Steam as a non-Steam game.
+`sudo systemctl enable --now sshd`. Then add the AppImage to Steam as a non-Steam game.
 
 ### Tests
 

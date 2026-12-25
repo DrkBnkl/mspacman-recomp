@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ms. Pac-Man Maze Madness
+Comment=Native port of the Dreamcast game
+Exec=mspacman
+Icon=mspacman
+Categories=Game;ArcadeGame;
+Terminal=false

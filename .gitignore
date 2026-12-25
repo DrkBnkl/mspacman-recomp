@@ -25,3 +25,4 @@ dist-music/
 dreamcomp/
 .claude/
 *.flac
+!container/icon.png

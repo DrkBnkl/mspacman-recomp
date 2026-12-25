@@ -1,9 +1,9 @@
 # Baut die x86-64-Linux-Version (Steam Deck) auf einem ARM-Mac: arm64-Debian mit Kreuzcompiler.
-# trixie hat glibc 2.41 wie SteamOS 3.7/3.8.
-FROM debian:trixie
+# bookworm hat glibc 2.36: So laeuft das AppImage auch auf aelteren Systemen.
+FROM debian:bookworm
 RUN dpkg --add-architecture amd64 && apt-get update && apt-get install -y --no-install-recommends \
     crossbuild-essential-amd64 build-essential cmake ninja-build python3 git ca-certificates glslc pkgconf \
-    curl libwayland-bin \
+    curl libwayland-bin squashfs-tools \
     libvulkan-dev:amd64 libfreetype-dev:amd64 libx11-dev:amd64 libxext-dev:amd64 libxcursor-dev:amd64 \
     libxi-dev:amd64 libxfixes-dev:amd64 libxrandr-dev:amd64 libxss-dev:amd64 libxtst-dev:amd64 \
     libwayland-dev:amd64 libxkbcommon-dev:amd64 libegl-dev:amd64 libdecor-0-dev:amd64 libdrm-dev:amd64 \
@@ -20,3 +20,7 @@ RUN mkdir /tmp/sdl && curl -fsSL https://github.com/libsdl-org/SDL/releases/down
        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu -DSDL_DEPS_SHARED=ON -DSDL_SNDIO=OFF \
        -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF \
     && cmake --build /tmp/sdl/b -j6 && cmake --install /tmp/sdl/b && rm -rf /tmp/sdl
+
+# Laufzeit des AppImage, festgenagelt
+RUN curl -fsSL -o /opt/runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+    && echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  /opt/runtime" | sha256sum -c

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start of the AppImage. Works mounted and unpacked, from any folder.
+# Without arguments: a .chd beside the AppImage starts directly in full screen, otherwise the start window opens.
+here=$(dirname "$(readlink -f "$0")"); game="$here/usr/bin/mspacman"
+[ $# -gt 0 ] && exec "$game" "$@"
+if [ -n "$APPIMAGE" ]; then
+  for d in "$(dirname "$APPIMAGE")"/*.chd; do
+    [ -f "$d" ] || continue
+    "$game" --window --set fullscreen=true --disc "$d"; code=$?
+    [ $code -eq 2 ] || exit $code  # 2: this image does not fit, try the next one
+  done
+fi
+if [ "$SteamDeck" = 1 ]; then exec "$game" --launcher --set fullscreen=true; fi
+exec "$game" --launcher
