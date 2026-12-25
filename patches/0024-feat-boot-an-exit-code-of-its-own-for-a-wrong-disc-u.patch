@@ -1,0 +1,28 @@
+From e85b847a06377de0ba3ba7eab131507fd073634e Mon Sep 17 00:00:00 2001
+From: mspacman-recomp <mspacman-recomp@example.invalid>
+Date: Fri, 25 Dec 2026 13:51:57 +0100
+Subject: [PATCH] feat(boot): an exit code of its own for a wrong disc under
+ RecompLauncher
+
+---
+ engine/runtime/boot/boot_main.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 8af6be8..ffe2137 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -2102,7 +2102,9 @@ int main(int argc, char** argv) {
+                          "This is a different release or revision of the game; it cannot run "
+                          "here.\n",
+                          boot_name.c_str(), sha.c_str(), cfg.sha1_1st_read.c_str());
+-            return 3;
++            // RecompLauncher explains this code to the player. It cannot use 3: a Windows program
++            // that aborts ends with it too.
++            return std::getenv("RECOMPLAUNCHER") ? 20 : 3;
+         }
+         bytes.assign(boot.begin(), boot.end());
+     } else {
+-- 
+2.54.0 (Apple Git-157)
+

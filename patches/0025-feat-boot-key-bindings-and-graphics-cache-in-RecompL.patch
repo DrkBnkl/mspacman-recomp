@@ -1,0 +1,63 @@
+From 95b91f5e754f79ad8ecc2ef9f55bf7dc3c72a5cd Mon Sep 17 00:00:00 2001
+From: mspacman-recomp <mspacman-recomp@example.invalid>
+Date: Fri, 25 Dec 2026 14:03:42 +0100
+Subject: [PATCH] feat(boot): key bindings and graphics cache in
+ RecompLauncher's data folder
+
+---
+ engine/render/src/vk/window.cpp   | 4 ++++
+ engine/runtime/boot/boot_main.cpp | 9 ++++++++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/engine/render/src/vk/window.cpp b/engine/render/src/vk/window.cpp
+index 9b5b155..fd3ff08 100644
+--- a/engine/render/src/vk/window.cpp
++++ b/engine/render/src/vk/window.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <mutex>
+ 
+ #include <SDL3/SDL.h>
+@@ -972,6 +973,9 @@ void Window::destroy() {
+ // SDL layer rather than beside the binding model: the model stays free of SDL so it can be tested
+ // on a runner with no window.
+ std::string default_bindings_path() {
++    // RecompLauncher gives each game a folder of its own; nothing may be written anywhere else.
++    if (const char* data = std::getenv("RECOMPLAUNCHER_DATA"); data && *data)
++        return std::string(data) + "/bindings.txt";
+     char* dir = SDL_GetPrefPath("dream-recomp", "dream-recomp");
+     if (!dir)
+         return {};
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index ffe2137..12113fe 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -20,6 +20,7 @@
+ #include <execinfo.h>
+ #endif
+ #include <ctime>
++#include <filesystem>
+ #include <fstream>
+ #include <iterator>
+ #include <set>
+@@ -434,7 +435,13 @@ struct Live {
+             const auto slash = bindings.find_last_of("/\\");
+             if (slash != std::string::npos) {
+                 const auto t0 = std::chrono::steady_clock::now();
+-                renderer.use_pipeline_cache(bindings.substr(0, slash + 1) + "pipeline_cache.bin");
++                std::string dir = bindings.substr(0, slash + 1);
++                if (const char* data = std::getenv("RECOMPLAUNCHER_DATA"); data && *data) {
++                    dir += "cache/";  // RecompLauncher leaves this folder out of its backups
++                    std::error_code ec;
++                    std::filesystem::create_directories(dir, ec);
++                }
++                renderer.use_pipeline_cache(dir + "pipeline_cache.bin");
+                 if (renderer.prewarmed)
+                     std::printf("pipelines: %u prepared in %.1f ms\n", renderer.prewarmed,
+                                 std::chrono::duration<double, std::milli>(
+-- 
+2.54.0 (Apple Git-157)
+
