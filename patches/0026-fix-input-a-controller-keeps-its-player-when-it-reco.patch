@@ -1,0 +1,358 @@
+From efd7f92c69b3f3e98c27e9e98c17d8539aa20de8 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:00:50 +0100
+Subject: [PATCH] fix(input): a controller keeps its player when it reconnects
+
+- Pads were numbered by the list of connected ones: one dropping out for a moment gave every player
+  another character. Every pad now has a seat and gets it back, by serial number or else by model
+- While player 1's pad is away, the next pad drives player 1 as well, so nobody is stuck in a menu
+- Player 1's pad dropping out of a game with several pads pauses it, as for the other players
+- The menu's player cards show the seats
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |  2 +-
+ docs/engine-changes.md                        |  1 +
+ .../render/include/dream/render/vk/window.h   | 24 +++--
+ engine/render/src/vk/window.cpp               | 89 ++++++++++++++-----
+ engine/runtime/boot/boot_main.cpp             | 17 +++-
+ .../include/dream/runtime/maple/maple.h       |  4 +
+ engine/runtime/src/maple/maple.cpp            |  2 +-
+ src/frontend/menu_ui.cpp                      | 17 ++--
+ 8 files changed, 117 insertions(+), 39 deletions(-)
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 19a1cbb..0f3f49a 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -190,6 +190,6 @@ executable's sources (CMake compiles `.rc` with the MSVC/clang-cl toolchains).
+ 
+ - RecompFrontend's focus pulse, recording-dot pulse and icon SVGs are not reproduced (static
+   colours; PromptFont glyphs stand in for the unlicensed SVGs). No "Assign players" dialog: players
+-  follow connection order. No per-player profiles.
++  follow connection order; a controller that reconnects gets its player back. No per-player profiles.
+ - Gamepad navigation verified with synthetic SDL events only, not a physical pad; input blocking
+   while the panel is open is verified by code path, not with a held physical key.
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 12a01b4..8b78180 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -127,3 +127,4 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ 
+ None yet.
+ | 2026-12-24 | `engine/jit/` (new), `engine/CMakeLists.txt`, `engine/cmake/DreamAddGame.cmake`, `engine/translator/src/game.cpp`, `engine/translator/include/dream/translator/game.h`, `engine/translator/src/main.cpp`, `engine/translator/src/emit/emit.cpp`, `engine/runtime/include/dream/runtime/sh4/abi.h`, `engine/runtime/src/sh4/abi_bare.cpp`, `engine/runtime/src/devinterp/*.cpp`, `engine/runtime/boot/boot_main.cpp` | `DREAM_JIT`: the executable translates the boot file from the player's disc at start and compiles it in memory with TinyCC (`docs/start-time-translation.md`); the emitter shares its analysis between passes (same output, half the time) | A port's executable then holds no code of the game | not offered yet |
++| 2026-12-26 | `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/runtime/include/dream/runtime/maple/maple.h`, `engine/runtime/src/maple/maple.cpp`, `engine/runtime/boot/boot_main.cpp` | Every pad keeps its seat (player) while others come and go, and gets it back when it reconnects (serial number, else model). While seat 1 is empty, the next pad drives player 1 as well. When player 1's pad drops out of a game with several pads, port A stops answering for half a second (`Bus::unplug`), so the title pauses | Pads were numbered by the list of connected ones: one pad dropping out for a moment gave every player another character | not offered yet |
+diff --git a/engine/render/include/dream/render/vk/window.h b/engine/render/include/dream/render/vk/window.h
+index 99526e0..b49d727 100644
+--- a/engine/render/include/dream/render/vk/window.h
++++ b/engine/render/include/dream/render/vk/window.h
+@@ -4,10 +4,12 @@
+ 
+ #include <chrono>
+ #include <algorithm>
++#include <array>
+ #include <cstdint>
+ #include <functional>
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "dream/render/input.h"
+@@ -155,11 +157,15 @@ public:
+     const Bindings& bindings() const noexcept { return bindings_; }
+ 
+     // Players (dreamcomp): player 0 is the keyboard plus the first pad; pad N drives player N,
+-    // in connection order. The one-argument forms are player 0.
++    // in connection order. A pad keeps its seat while others come and go, and gets it back when it
++    // reconnects; while the first seat is empty, the next pad drives player 0 as well, so nobody is
++    // stuck. The one-argument forms are player 0.
+     static constexpr unsigned kMaxPlayers = 4;
+-    unsigned players() const noexcept {
+-        return pads_.empty() ? 1u : static_cast<unsigned>(std::min<std::size_t>(pads_.size(), kMaxPlayers));
++    bool player_connected(unsigned player) const noexcept {
++        return player == 0 || (player < seats_.size() && seats_[player].pad);
+     }
++    // True once after player 0's pad went away while other pads stayed.
++    bool take_first_pad_lost() noexcept { return std::exchange(first_pad_lost_, false); }
+     bool pad_held(unsigned player, PadControl c) const noexcept;
+     float pad_value(unsigned player, PadControl c) const noexcept;
+     // Rumble on the pad driving `player`, strength 0..1 scaled by rumble_scale, for `ms`
+@@ -176,7 +182,7 @@ public:
+ 
+     // "KEYBOARD" first, then one row per connected pad. Rebuilt on hot-plug.
+     const std::vector<std::string>& devices() const noexcept { return devices_; }
+-    bool gamepad_connected() const noexcept { return !pads_.empty(); }
++    bool gamepad_connected() const noexcept { return pad_for(0) != nullptr; }
+ 
+     // Rebinding: the next physical input becomes a Binding rather than reaching the game. Escape
+     // cancels. While capturing, pad_held() reports nothing, so the key being bound cannot also be
+@@ -248,7 +254,15 @@ private:
+     float ramp_[kMaxPlayers][kPadControlCount]{};
+     std::uint64_t last_poll_ns_ = 0;
+ 
+-    std::vector<SDL_Gamepad*> pads_;
++    // One per player, in order. An empty seat remembers the pad it belongs to.
++    struct Seat {
++        SDL_Gamepad* pad = nullptr;
++        std::array<std::uint8_t, 16> guid{};  // SDL_GUID
++        std::string serial;
++    };
++    std::vector<Seat> seats_;
++    bool first_pad_lost_ = false;
++    SDL_Gamepad* pad_for(unsigned player) const noexcept;
+     std::vector<std::string> devices_;
+     void refresh_devices();
+     VkPresentModeKHR choose_present_mode() const;
+diff --git a/engine/render/src/vk/window.cpp b/engine/render/src/vk/window.cpp
+index fd3ff08..3a7027c 100644
+--- a/engine/render/src/vk/window.cpp
++++ b/engine/render/src/vk/window.cpp
+@@ -407,23 +407,63 @@ bool Window::recreate_swapchain() {
+ }
+ 
+ void Window::refresh_devices() {
+-    for (SDL_Gamepad* g : pads_)
+-        if (g)
+-            SDL_CloseGamepad(g);
+-    pads_.clear();
+-    devices_.clear();
+-    devices_.push_back("KEYBOARD");
+     int count = 0;
+-    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+-        for (int i = 0; i < count; ++i) {
+-            if (SDL_Gamepad* g = SDL_OpenGamepad(ids[i])) {
+-                pads_.push_back(g);
+-                const char* name = SDL_GetGamepadName(g);
+-                devices_.push_back(name && *name ? name : "GAMEPAD");
+-            }
++    SDL_JoystickID* ids = SDL_GetGamepads(&count);
++    const auto listed = [&](SDL_JoystickID id) { return ids && std::find(ids, ids + count, id) != ids + count; };
++    const auto open = [&](SDL_JoystickID id) {
++        return std::any_of(seats_.begin(), seats_.end(),
++                           [&](const Seat& s) { return s.pad && SDL_GetGamepadID(s.pad) == id; });
++    };
++    const bool had_first = !seats_.empty() && seats_[0].pad;
++    for (Seat& s : seats_)
++        if (s.pad && !listed(SDL_GetGamepadID(s.pad))) {
++            SDL_CloseGamepad(s.pad);
++            s.pad = nullptr;
+         }
+-        SDL_free(ids);
++    for (int i = 0; i < count; ++i) {
++        if (open(ids[i]))
++            continue;
++        SDL_Gamepad* const g = SDL_OpenGamepad(ids[i]);
++        if (!g)
++            continue;
++        const char* const serial = SDL_GetGamepadSerial(g);
++        Seat now{g, {}, serial ? serial : ""};
++        const SDL_GUID guid = SDL_GetJoystickGUIDForID(ids[i]);
++        std::copy(std::begin(guid.data), std::end(guid.data), now.guid.begin());
++        // Its own seat first (the same serial number, else the same model), then any empty one.
++        const auto free_seat = [&](auto fits) {
++            return std::find_if(seats_.begin(), seats_.end(), [&](const Seat& s) { return !s.pad && fits(s); });
++        };
++        auto seat = free_seat([&](const Seat& s) { return !now.serial.empty() && s.serial == now.serial; });
++        if (seat == seats_.end())
++            seat = free_seat([&](const Seat& s) { return s.guid == now.guid; });
++        if (seat == seats_.end())
++            seat = free_seat([](const Seat&) { return true; });
++        if (seat == seats_.end())
++            seat = seats_.insert(seats_.end(), Seat{});
++        *seat = now;
++        // The pad's own player light, and the menu's player cards.
++        SDL_SetGamepadPlayerIndex(g, static_cast<int>(seat - seats_.begin()));
+     }
++    SDL_free(ids);
++    devices_.assign(1, "KEYBOARD");
++    for (const Seat& s : seats_)
++        if (s.pad) {
++            const char* name = SDL_GetGamepadName(s.pad);
++            devices_.push_back(name && *name ? name : "GAMEPAD");
++        }
++    if (had_first && !seats_[0].pad && pad_for(0))
++        first_pad_lost_ = true;
++}
++
++SDL_Gamepad* Window::pad_for(unsigned player) const noexcept {
++    if (player < seats_.size() && seats_[player].pad)
++        return seats_[player].pad;
++    if (player == 0)
++        for (const Seat& s : seats_)
++            if (s.pad)
++                return s.pad;
++    return nullptr;
+ }
+ 
+ void Window::set_bindings(const Bindings& b) {
+@@ -582,8 +622,8 @@ bool Window::poll() {
+         bool now = keys && keys[kScancodes[i]];
+         if (kNavButtons[i] != SDL_GAMEPAD_BUTTON_INVALID &&
+             (pad_menu_button_ || i != static_cast<unsigned>(Control::Menu)))
+-            for (SDL_Gamepad* g : pads_)
+-                if (g && SDL_GetGamepadButton(g, kNavButtons[i]))
++            for (const Seat& s : seats_)
++                if (s.pad && SDL_GetGamepadButton(s.pad, kNavButtons[i]))
+                     now = true;
+         held_[i] = now;
+         pressed_[i] = now && !was;
+@@ -598,8 +638,8 @@ bool Window::poll() {
+ 
+     const float dead = static_cast<float>(bindings_.deadzone_percent) / 100.0f;
+     for (unsigned p = 0; p < kMaxPlayers; ++p) {
+-    // Keyboard drives player 0; pad N drives player N (connection order).
+-    SDL_Gamepad* const player_pad = p < pads_.size() ? pads_[p] : nullptr;
++    // Keyboard drives player 0; pad N drives player N.
++    SDL_Gamepad* const player_pad = pad_for(p);
+     for (unsigned i = 0; i < kPadControlCount; ++i) {
+         // Digital and analogue sources are gathered separately, because only a digital one ramps.
+         // A pad's real trigger position must pass straight through, or a pad would feel worse than
+@@ -749,11 +789,12 @@ float Window::pad_value(unsigned player, PadControl c) const noexcept {
+ }
+ 
+ void Window::rumble(unsigned player, float strength, unsigned ms) noexcept {
+-    if (player >= pads_.size() || !pads_[player])
++    SDL_Gamepad* const pad = pad_for(player);
++    if (!pad)
+         return;
+     const float s = std::clamp(strength * rumble_scale, 0.0f, 1.0f);
+     const auto level = static_cast<Uint16>(s * 65535.0f);
+-    SDL_RumbleGamepad(pads_[player], level, level, s > 0.0f ? ms : 0u);
++    SDL_RumbleGamepad(pad, level, level, s > 0.0f ? ms : 0u);
+ }
+ 
+ bool Window::held(Control c) const noexcept {
+@@ -953,10 +994,10 @@ void Window::destroy() {
+         surface_ = VK_NULL_HANDLE;
+     }
+     ctx_.destroy();
+-    for (SDL_Gamepad* g : pads_)
+-        if (g)
+-            SDL_CloseGamepad(g);
+-    pads_.clear();
++    for (const Seat& s : seats_)
++        if (s.pad)
++            SDL_CloseGamepad(s.pad);
++    seats_.clear();
+     devices_.clear();
+     if (window_) {
+         SDL_DestroyWindow(window_);
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 12113fe..e171c88 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -2348,9 +2348,10 @@ int main(int argc, char** argv) {
+     // Players 2-4: a controller (and pack) on ports B-D exists only while a pad drives that
+     // player, so a game sees the second controller appear when it is plugged in.
+     std::array<dream::maple::Controller*, dream::maple::Bus::kPorts> port_pads{pad_ptr};
+-    auto sync_ports = [&](unsigned players) {
++    unsigned first_pad_out = 0;  // vblanks left
++    auto sync_ports = [&](const auto& connected) {
+         for (unsigned port = 1; port < dream::maple::Bus::kPorts; ++port) {
+-            const bool want = port < players;
++            const bool want = connected(port);
+             if (want == (port_pads[port] != nullptr))
+                 continue;
+             if (want) {
+@@ -2690,7 +2691,17 @@ int main(int argc, char** argv) {
+                 // open.
+                 if (!playing && (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu))
+                     live->read_controls(pad_ptr->state, 0);
+-                sync_ports(live->window.players());
++                sync_ports([&](unsigned p) { return live->window.player_connected(p); });
++                // Port A always has a controller, for the keyboard. When player 1's pad drops out of
++                // a game with several pads, it stops answering for half a second instead: long
++                // enough for the title to notice and pause, as it does for the other players.
++                if (live->window.take_first_pad_lost()) {
++                    first_pad_out = 30;
++                    std::printf("maple: player 1's controller lost\n");
++                }
++                maple.unplug(0, first_pad_out > 0);
++                if (first_pad_out > 0)
++                    --first_pad_out;
+                 for (unsigned port = 1; port < port_pads.size(); ++port)
+                     if (port_pads[port])
+                         live->read_controls(port_pads[port]->state, port);
+diff --git a/engine/runtime/include/dream/runtime/maple/maple.h b/engine/runtime/include/dream/runtime/maple/maple.h
+index ec4ceee..c783048 100644
+--- a/engine/runtime/include/dream/runtime/maple/maple.h
++++ b/engine/runtime/include/dream/runtime/maple/maple.h
+@@ -196,6 +196,9 @@ public:
+     // The device a frame's recipient byte names: bit 5 is the main device, bits 0 to 4 the slots.
+     Device* device_for(unsigned port, std::uint8_t recipient) const noexcept;
+     Device* device(unsigned port) const noexcept { return ports_[port].get(); }
++    // dreamcomp: the controller stays attached but stops answering, as if its plug were pulled. Its
++    // memory card keeps answering, so a save in progress is not cut off.
++    void unplug(unsigned port, bool out) noexcept { unplugged_[port & 3] = out; }
+ 
+     // Called by the SPG at VBlank-out: starts the transfer when the hardware trigger is selected.
+     void vblank();
+@@ -220,6 +223,7 @@ private:
+     holly::Intc& holly_;
+     mem::DcMemory& memory_;
+     std::array<std::unique_ptr<Device>, kPorts> ports_;
++    std::array<bool, kPorts> unplugged_{};
+     std::array<std::array<std::unique_ptr<Device>, kExpansionSlots>, kPorts> expansion_;
+ 
+ public:
+diff --git a/engine/runtime/src/maple/maple.cpp b/engine/runtime/src/maple/maple.cpp
+index 3e6ac68..117a43a 100644
+--- a/engine/runtime/src/maple/maple.cpp
++++ b/engine/runtime/src/maple/maple.cpp
+@@ -391,7 +391,7 @@ void Bus::attach_expansion(unsigned port, unsigned slot, std::unique_ptr<Device>
+ Device* Bus::device_for(unsigned port, std::uint8_t recipient) const noexcept {
+     port &= 3;
+     if (recipient & 0x20u)
+-        return ports_[port].get();
++        return unplugged_[port] ? nullptr : ports_[port].get();
+     for (unsigned slot = 0; slot < kExpansionSlots; ++slot)
+         if (recipient & (1u << slot))
+             return expansion_[port][slot].get();
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 3a31ca0..f50c03a 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -740,11 +740,12 @@ std::string MenuUi::controls_cards() {
+     std::string s = "<div id=\"ccards\">";
+     for (unsigned p = 0; p < players; ++p) {
+         // A console has no keyboard: player 1 is its controller, connected or not yet.
+-        const bool pad = p < pads_.size() || (p == 0 && !cfg_.keyboard);
++        const bool named = p < pads_.size() && !pads_[p].empty();
++        const bool pad = named || (p == 0 && !cfg_.keyboard);
+         const bool usable = p == 0 || pad;
+         std::string icon = utf8(pad || p > 0 ? kDeviceGamepad : kDeviceKeyboard);
+-        std::string dev = p < pads_.size() ? pads_[p]
+-                          : pad          ? std::string("Controller")
++        std::string dev = named ? pads_[p]
++                          : pad ? std::string("Controller")
+                           : (p == 0 ? std::string("Keyboard") : "No controller");
+         std::string dev2 = !cfg_.keyboard ? ""
+                            : p == 0 && pad ? "+ Keyboard"
+@@ -1512,7 +1513,7 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+     } else if (kind == "ctl-edit") {
+         const unsigned p = static_cast<unsigned>(std::atoi(arg.c_str()));
+         ctl_view_ = 1;
+-        ctl_device_ = p < pads_.size() || !cfg_.keyboard ? 1 : 0;
++        ctl_device_ = (p < pads_.size() && !pads_[p].empty()) || !cfg_.keyboard ? 1 : 0;
+         want_focus_ = "s-" + id_safe(dream::render::pad_control_key(kCtlRows[0].c)) + "-0";
+         dirty_ = true;
+     } else if (kind == "ctl-back") {
+@@ -1727,7 +1728,13 @@ void MenuUi::refresh_pads() {
+     if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+         for (int i = 0; i < count; ++i) {
+             const char* n = SDL_GetGamepadNameForID(ids[i]);
+-            names.push_back(n && *n ? n : "Controller");
++            // The player it drives (Window::refresh_devices sets the number); names[p] stays empty
++            // while player p's controller is away.
++            const int player = SDL_GetGamepadPlayerIndexForID(ids[i]);
++            std::size_t p = player >= 0 && player < 16 ? static_cast<std::size_t>(player) : 0;
++            while (p < names.size() && !names[p].empty()) ++p;
++            if (p >= names.size()) names.resize(p + 1);
++            names[p] = n && *n ? n : "Controller";
+             if (i == 0) {
+                 const SDL_GamepadType t = SDL_GetGamepadTypeForID(ids[i]);
+                 ps_pad_ = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 ||
+-- 
+2.54.0 (Apple Git-157)
+

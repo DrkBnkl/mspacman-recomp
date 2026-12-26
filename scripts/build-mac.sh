@@ -38,7 +38,7 @@ cat > "$c/Info.plist" <<P
 <key>CFBundleIdentifier</key><string>local.mspacman-recomp</string>
 <key>CFBundleName</key><string>Ms. Pac-Man Maze Madness</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.2</string>
+<key>CFBundleShortVersionString</key><string>0.2.3</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>${min}</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.games</string>

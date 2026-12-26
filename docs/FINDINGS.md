@@ -16,6 +16,10 @@
 ## Tested (automatic key sequences, Mac)
 - Videos, title, options, globe world, first level (Cleopactra) with dialogs, ghosts and pause menu,
   multiplayer against computer opponents, classic arcade machine.
+- Multiplayer with four simulated controllers (SDL virtual joysticks, 2026-12-26): Dot Mania, Ghost Tag and Da Bomb up to the winner screen,
+  all four maps, computer opponents, pause, rumble per player. Each controller only moves its own character. Pulling out and reconnecting
+  controllers, also four of the same model and two at once in another order: everyone gets their player back, the game pauses each time.
+  Two of the same model without serial numbers that are away at the same time get their places in the order they come back.
 - Real time, 3,700 frames: median 16.66 ms, p99 22 ms, 0 audio dropouts, about 6 ms of computing time per frame.
 
 ## Open

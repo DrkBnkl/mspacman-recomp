@@ -72,7 +72,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.2 only in a container |
+| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.3 only in a container |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
@@ -120,7 +120,7 @@ Settings and saved games are kept here:
 - **Nobody has played this port through to the end yet.** The later worlds were only checked in parts, the bosses and
   the ending not at all.
 - Saving works on the Mac. On the Steam Deck, saving and standby are not tested.
-- Multiplayer with several real controllers is not tested.
+- Multiplayer was tested with four simulated controllers, not yet with several real ones.
 - The background of the title screen ends at the sides in widescreen, clearly visible at 21:9.
 
 Test results and open points in detail: [docs/FINDINGS.md](docs/FINDINGS.md).
@@ -129,6 +129,9 @@ Test results and open points in detail: [docs/FINDINGS.md](docs/FINDINGS.md).
 
 Keyboard: arrow keys, Z X A S = A B X Y, Enter = Start, Esc = menu, F3 = original view, F10 = frame rate.
 Controllers work too.
+
+Multiplayer, up to four players on one computer: every player needs a controller, in the order they are connected. The keyboard
+and the first controller both play player 1. A controller that loses its connection gets its player back when it reconnects.
 
 ## Your own music
 
