@@ -236,7 +236,7 @@
     }
   ],
   "exit_codes": {
-    "2": "The game could not start. Check that every file of your disc image is there and that your graphics driver supports Vulkan.",
+    "2": "The game could not start. Check that every file of your disc image is there and that your graphics driver supports Vulkan. A damaged memory card file (vmu_a1.bin) also stops the game: restore or remove it.",
     "20": "This disc image is another version of the game. You need the USA Dreamcast version, product number T1404N."
   },
   "system": {

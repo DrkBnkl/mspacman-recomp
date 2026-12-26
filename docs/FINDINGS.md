@@ -7,8 +7,8 @@
 - **RecompLauncher** (2026-12-25): the packages contain `recomplauncher.json`. With `RECOMPLAUNCHER_DATA` set, settings, memory card,
   key bindings and graphics cache (`cache/`) go to that folder. The launcher writes `settings.ini` as `key=value`; the game reads it. A wrong
   disc ends with exit code 20 there, 3 otherwise. Checked by hand in the launcher's way, not with the launcher itself.
-  `AppRun` is the last entry of `start.program` because the website appears to look for the listed names inside the AppImage; whether
-  that satisfies its check only shows after a release.
+  `AppRun` is the last entry of `start.program` because the website looks for the listed names inside the AppImage; with it,
+  version 0.2.2 passes the website's check for all three systems.
 - **Windows** (2026-12-24): `scripts/build-windows.sh` creates `dist/mspacman-windows/`, cross-compiled with mingw-w64. Checked under Wine
   only: 3,500 frames from the title to the first level have the same checksums as on the Mac, and the start window and the opening videos
   appear through software Vulkan. Not tried on a real Windows machine.
