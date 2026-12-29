@@ -26,7 +26,8 @@ F3 shows the original view while you play.
 ### Picture
 
 - **Real widescreen:** you see more of the world at the sides, nothing is stretched. The picture follows the
-  shape of the window, from 4:3 to 32:9. On by default; "Original" gives 4:3.
+  shape of the window, from 4:3 to 32:9. On by default; "Original" gives 4:3. Neighboring areas stay in the picture
+  with their characters.
 - **Higher resolution:** a multiple of the console's 640×480. The default is 2x.
 - **In-between frames** for displays with 120 Hz or more. The game itself always runs at 60.
 - **Miniature and Toy look:** shows the world like a small model on a table, in four strengths.
@@ -72,7 +73,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | An earlier version was played on a Deck; 0.2.3 only in a container |
+| **Steam Deck** | Nothing else | 0.2.4 played on a Deck, and measured there with a recorded game |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
@@ -99,7 +100,7 @@ AppImage is the program itself.
    - Windows: "More info" > "Run anyway"
    - Linux: right-click > Properties > Permissions > "Is executable", or `chmod +x MsPacMan-Linux-x86_64.AppImage`
 2. Choose your disc image in the start window. The program checks it and remembers it.
-3. Start the game. Each start takes a few seconds (about two on an M1), because the program first translates the
+3. Start the game. Each start takes a few seconds (about two on an M1, three on a Steam Deck), because the program first translates the
    game from your disc image.
 
 **Steam Deck:** in desktop mode, add the AppImage to Steam as a non-Steam game. If your `.chd` lies next to the
@@ -121,6 +122,8 @@ Settings and saved games are kept here:
   the ending not at all.
 - Saving works on the Mac. On the Steam Deck, saving and standby are not tested.
 - Multiplayer was tested with four simulated controllers, not yet with several real ones.
+- With random levels or new mazes, a neighboring area can still disappear for about half a second when the game loads
+  another one. Without them, one place is known where an area two sections away vanishes early.
 - The background of the title screen ends at the sides in widescreen, clearly visible at 21:9.
 
 Test results and open points in detail: [docs/FINDINGS.md](docs/FINDINGS.md).
@@ -171,7 +174,7 @@ Building needs no disc, and the built programs contain no game code or game data
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 23 patches from `patches/`, fetches the C
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 28 patches from `patches/`, fetches the C
    compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
    libchdr, which the disc tools for development use:
 
