@@ -61,15 +61,17 @@ else
   : > "$out/standard.ini"; : > "$out/standard2.ini"; : > "$out/ohne.ini"
   printf '%s\n' play_original=true random_levels=3 new_mazes=2 play_pacman=true assist_damage=true cheat_lives=true all_levels=true > "$out/original.ini"
   printf '%s\n' aspect=original effects=original > "$out/vierdrei.ini"
-  run() { # Name, Programm, Konfiguration
+  run() { # Name, Programm, Konfiguration, weitere Schalter
     "$2" --config "$3" --disc "$disc" --settings "$out/$1.ini" --vmu "$out/$1.vmu" --unthrottled --no-audio \
-      --rtc-seed 1000000 --max-frames "$frames" --press "$keys" --write-hash "$out/$1.hash" --report "$out/$1.rep" > "$out/$1.log" 2>&1
+      --rtc-seed 1000000 --max-frames "$frames" --press "$keys" --write-hash "$out/$1.hash" --report "$out/$1.rep" "${@:4}" > "$out/$1.log" 2>&1
   }
   pids=()
   run ohne build/game/mspacman "$out/nohooks.toml" & pids+=($!)
-  for n in standard standard2 original vierdrei; do run $n build/game/mspacman game/mspacman.toml & pids+=($!); done
+  for n in standard original vierdrei; do run $n build/game/mspacman game/mspacman.toml & pids+=($!); done
+  run standard2 build/game/mspacman game/mspacman.toml --save-state 1400 "$out/kugel.state" --save-state 2400 "$out/laden.state" \
+    --save-state 3400 "$out/level.state" & pids+=($!)
   i=0
-  for n in ohne standard standard2 original vierdrei; do
+  for n in ohne standard original vierdrei standard2; do
     if ! wait ${pids[$i]}; then fail "Lauf $n bricht ab, siehe $out/$n.log"
     elif [ "$(wc -l < "$out/$n.hash")" -lt "$frames" ]; then fail "Lauf $n ist zu kurz"
     else
@@ -81,7 +83,14 @@ else
   same() { [ -s "$out/$1.hash" ] && cmp -s "$out/$1.hash" "$out/$2.hash" && return
     echo "          erstes anderes Bild: $(diff "$out/$1.hash" "$out/$2.hash" 2>/dev/null | sed -n 's/^< //p' | head -1 | cut -d' ' -f1)"; return 1; }
   differ() { ! cmp -s "$out/$1.hash" "$out/$2.hash"; }
-  check "zwei gleiche Laeufe sind gleich" same standard standard2
+  check "zwei gleiche Laeufe sind gleich, auch wenn einer den Zustand sichert" same standard standard2
+  # Von dort weiter: ab dem zweiten Bild jede Zeile wie im durchgehenden Lauf (die erste traegt die Uhrzeit der Fortsetzung).
+  resumed() {
+    sed '1,2d' "$out/$1.hash" > "$out/$1.rest"
+    [ "$(wc -l < "$out/$1.rest")" -gt 50 ] && cmp -s "$out/$1.rest" <(tail -n "$(wc -l < "$out/$1.rest")" "$out/standard.hash")
+  }
+  for n in kugel laden level; do : > "$out/weiter-$n.ini"; run weiter-$n build/game/mspacman game/mspacman.toml --resume "$out/$n.state" & done; wait
+  for n in kugel laden level; do check "Weiterspielen ($n) wie der durchgehende Lauf" resumed weiter-$n; done
   check "\"Play all original\" wie ohne Eingriffe, auch mit Hilfen" same ohne original
   check "4:3 mit Originaleffekten wie ohne Eingriffe" same ohne vierdrei
   check "Breitbild weicht ab (sonst taugt der Vergleich nicht)" differ ohne standard

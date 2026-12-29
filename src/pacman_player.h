@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "bind_figure.h"
+#include "dream/runtime/state.h"
 #include "dream/runtime/gdrom/disc.h"
 #include "dream/runtime/memory.h"
 
@@ -126,6 +127,8 @@ public:
         restore(m);
     }
     void level_done() { ready_ = true; }
+    // Fuer das Weiterspielen. Was von der Disc kommt (parts_, images_), wird bei Bedarf wieder gelesen.
+    void state(dream::StateIo& io) { io(ready_, home_, hers_, moves_, her_images_[0], her_images_[1], her_images_[2]); }
 
     // Je Bild im Level: tauscht Modell und Bilder, sobald die Einstellung nicht mehr passt.
     void change(dream::Memory& m, dream::gdrom::Disc* disc, bool wanted) {

@@ -1,0 +1,3953 @@
+From 273eee1e8946a37f14e0e87a3b9194d6bedb9894 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:40:42 +0100
+Subject: [PATCH] feat(state): the game goes on where the player stopped
+
+The whole machine can be saved and put back while a title waits for its next frame. dreamcomp saves
+by itself, offers Continue and Start Over, and has a tab with five places of the player's and five
+states kept by itself, each with a picture. A port may offer its levels there too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/FRONTEND.md                              |  10 +
+ docs/engine-changes.md                        |   1 +
+ engine/CMakeLists.txt                         |   2 +
+ .../include/dream/render/vk/offscreen.h       |   6 +
+ .../include/dream/render/vk/resources.h       |   1 +
+ engine/render/src/vk/offscreen.cpp            |  24 +-
+ engine/render/src/vk/resources.cpp            |   9 +-
+ engine/runtime/CMakeLists.txt                 |   5 +-
+ engine/runtime/boot/boot_main.cpp             | 370 +++++++++++++++-
+ .../runtime/include/dream/runtime/aica/aica.h |   3 +
+ .../runtime/include/dream/runtime/aica/arm7.h |   4 +
+ .../include/dream/runtime/aica/mixer.h        |   4 +
+ .../runtime/include/dream/runtime/aica/rtc.h  |   4 +
+ .../include/dream/runtime/gdrom/cdda.h        |   4 +
+ .../runtime/include/dream/runtime/hle/bios.h  |   3 +
+ .../include/dream/runtime/holly/g2dma.h       |   3 +
+ .../include/dream/runtime/holly/intc.h        |   3 +
+ .../include/dream/runtime/holly/sysblock.h    |   3 +
+ .../runtime/include/dream/runtime/host_ext.h  |  19 +-
+ .../include/dream/runtime/maple/maple.h       |   3 +
+ .../include/dream/runtime/mem/dc_memory.h     |   3 +
+ .../runtime/include/dream/runtime/pvr/core.h  |   5 +
+ .../runtime/include/dream/runtime/pvr/spg.h   |   3 +
+ .../include/dream/runtime/sched/scheduler.h   |   4 +
+ .../runtime/include/dream/runtime/sh4/dmac.h  |   3 +
+ .../runtime/include/dream/runtime/sh4/intc.h  |   3 +
+ .../runtime/include/dream/runtime/sh4/tmu.h   |   3 +
+ engine/runtime/include/dream/runtime/state.h  | 159 +++++++
+ engine/runtime/include/dream/runtime/system.h |  10 +
+ engine/runtime/src/aica/aica.cpp              |   7 +
+ engine/runtime/src/aica/arm7.cpp              |   6 +
+ engine/runtime/src/aica/mixer.cpp             |  28 ++
+ engine/runtime/src/gdrom/cdda.cpp             |  19 +
+ engine/runtime/src/gdrom/track_file.cpp       |   4 +
+ engine/runtime/src/hle/bios.cpp               |   6 +
+ engine/runtime/src/holly/g2dma.cpp            |   5 +
+ engine/runtime/src/holly/intc.cpp             |   5 +
+ engine/runtime/src/holly/sysblock.cpp         |   5 +
+ engine/runtime/src/maple/maple.cpp            |  12 +
+ engine/runtime/src/mem/dc_memory.cpp          |  14 +
+ engine/runtime/src/pvr/core.cpp               |   6 +
+ engine/runtime/src/pvr/spg.cpp                |   6 +
+ engine/runtime/src/sched/scheduler.cpp        |  30 ++
+ engine/runtime/src/sh4/dmac.cpp               |   5 +
+ engine/runtime/src/sh4/intc.cpp               |   5 +
+ engine/runtime/src/sh4/tmu.cpp                |   5 +
+ engine/runtime/src/state.cpp                  | 312 ++++++++++++++
+ engine/runtime/src/system.cpp                 |  17 +
+ engine/runtime/tests/CMakeLists.txt           |   1 +
+ engine/runtime/tests/test_state.cpp           | 204 +++++++++
+ frontend/dreamcomp.rcss                       |  83 ++++
+ include/dreamcomp/frontend.h                  |   7 +
+ include/dreamcomp/port.h                      |  29 ++
+ src/core.cpp                                  | 180 +++++++-
+ src/frontend/frontend_common.h                |  82 +++-
+ src/frontend/launcher.cpp                     |   8 +-
+ src/frontend/menu_ui.cpp                      | 394 ++++++++++++++++--
+ src/frontend/menu_ui.h                        |  30 +-
+ src/frontend/overlay.cpp                      | 130 +++++-
+ src/frontend/soft_render.cpp                  |  22 +-
+ src/frontend/soft_render.h                    |   2 +
+ 61 files changed, 2267 insertions(+), 76 deletions(-)
+ create mode 100644 engine/runtime/include/dream/runtime/state.h
+ create mode 100644 engine/runtime/src/state.cpp
+ create mode 100644 engine/runtime/tests/test_state.cpp
+
+diff --git a/docs/FRONTEND.md b/docs/FRONTEND.md
+index 0f3f49a..5405d6e 100644
+--- a/docs/FRONTEND.md
++++ b/docs/FRONTEND.md
+@@ -56,6 +56,16 @@ A setting is one line: its name, and the current choice between two arrows, with
+ choice. Up/down moves from setting to setting, left/right changes the value and stops at the ends;
+ A, Enter or a click goes round. Unavailable rows are dim and skipped.
+ 
++**The tab Save** exists for a port with a rest point: five places of the player's (`saved-N.state`), five states the engine
++keeps (`older-N.state`), each a card with the picture from its file. Saving over one, deleting, Restart level, Start over and
++a jump ask first (`MenuUi::ask`). The levels, a card each, and Restart level appear when the port fills `PortInfo::levels`,
++`level_now`, `level_note` and `go_to_level`. A level for which `level_open` says no is grey and cannot be chosen unless the
++cheat named in `open_levels` is on. With `level_shown` too the cards get pictures: while some are missing and the tab
++is open, `Overlay` starts this program again without a window (`--level-pictures DIR`, lowest priority, from the state just
++saved, with a memory card of its own), which goes from level to level and writes `levels/level-ID.png` beside the states
++(`Core::photograph_levels`). It works only while the menu is open: before the
++game goes on the whole process is stopped (`Overlay::Impl::hold_pictures`), so it can take nothing from the game. It ends with the game or when all are there; a run that brings nothing is not repeated. The cards are read again when the folder of states changes.
++
+ **A change takes effect and is saved by itself**, 200 ms after the last one (`MenuUi::changed`), so
+ stepping through resolutions or holding a slider does not rebuild for each value. In game, rows that only take effect at the
+ next start carry a *Next start* badge and say so in the description. Loading a disc is an action,
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 522a69e..850b865 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -116,6 +116,7 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ | 2026-12-22 | `engine/render/src/vk/window.cpp` | macOS: fullscreen as a borderless window on the current Space | A Space of its own means a switch, during which another program can take the keyboard focus | not offered yet |
+ | 2026-12-22 | `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp`, `engine/render/shaders/present.{vert,frag}`, `engine/runtime/boot/boot_main.cpp` | `PresentOptions::screen` / `screen_strength` replace `scanlines`: seven kinds of screen (scanlines, aperture grille, slot mask, arcade, composite, LCD, monochrome); `bulge`; `frame`: a computed television or cabinet around the picture, which mirrors itself in it. The triangle now covers the whole target. `DREAM_WINDOW_SIZE=WxH` sets the window size for pictures | Settings menu: Screen effect, Curved glass, TV frame |
+ | 2026-12-23 | `engine/audio/src/sdl_sink.cpp`, `engine/runtime/boot/boot_main.cpp`, `engine/render/shaders/present.frag`, `engine/render/include/dream/render/vk/present.h`, `engine/render/src/vk/present.cpp` | Sound starts, and starts again after running dry, with a full reserve (silence up to `target`). An extension's pause redraws the last list only if a list drew the picture. Screen effects recalibrated: as bright as without, finer mask on small screens, curvature by length instead of by width; new `Screen::Monitor` (480 lines) | The queue began empty and took half a minute to fill at 0.5 %: crackles at every slow frame. The tubes were too dark, the curved glass too strong, worst at 21:9 | not offered yet |
++| 2026-12-29 | `engine/runtime/include/dream/runtime/state.h` (new), `engine/runtime/src/state.cpp` (new), `state(StateIo&)` in every device, `engine/runtime/include/dream/runtime/system.h`, `engine/runtime/src/system.cpp`, `engine/runtime/include/dream/runtime/host_ext.h`, `engine/runtime/boot/boot_main.cpp`, `engine/CMakeLists.txt`, `engine/runtime/tests/test_state.cpp` (new) | The whole machine can be saved and put back at a title's rest point (`System::on_rest`, the loop in which it waits for a frame): `--state-dir` with `--continue`, `--save-state FRAME FILE`, `--resume FILE`; `HostControls::go_to_state`, `save_here(slot)`, `state_key`. A small picture of the screen (`Offscreen::copy_next`) may follow the state in its file. `HostControls::take_picture(file, aspect)` and `quit` in a run without a window: the next frame is drawn off screen into a PNG. Off without a rest point | dreamcomp: `PortInfo::rest_lo/rest_hi/state`, setting `autosave`, Continue / Start Over, tab Save with pictures of the levels. A resumed run is identical frame by frame | not offered yet |
+ 
+ ## Pinned base
+ 
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 46572b4..5c8f203 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -46,6 +46,8 @@ function(dream_add_libchdr)
+   set(BUILD_SHARED_LIBS ON)
+   set(CHDR_WANT_TESTS OFF)
+   set(INSTALL_STATIC_LIBS OFF)
++  # Its miniz also packs the saved states (runtime/src/state.cpp).
++  set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
+   add_subdirectory(third_party/libchdr)
+ endfunction()
+ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libchdr/CMakeLists.txt")
+diff --git a/engine/render/include/dream/render/vk/offscreen.h b/engine/render/include/dream/render/vk/offscreen.h
+index cc0ecdb..65228df 100644
+--- a/engine/render/include/dream/render/vk/offscreen.h
++++ b/engine/render/include/dream/render/vk/offscreen.h
+@@ -56,6 +56,10 @@ public:
+     const std::uint32_t* pixels() noexcept;
+     // false: render() leaves the colour image ready to sample (sampled_view()) and skips the copy.
+     bool readback = true;
++    // One picture without waiting for the GPU (dreamcomp): the next render also copies its frame to the host, and
++    // copied() is null until that is done.
++    void copy_next() noexcept { copy_next_ = true, copied_frame_ = 0; }
++    const std::uint32_t* copied() noexcept;
+     VkImageView sampled_view() const noexcept { return looked_ ? finished_.view() : colour_.view(); }
+     bool has_frame() const noexcept { return frames > 0; }
+ 
+@@ -87,6 +91,8 @@ private:
+     HostBuffer readback_;
+     bool have_pixels_ = false;
+     bool copy_to_host();
++    bool copy_next_ = false;
++    std::uint64_t copied_frame_ = 0;  // `frames` after the render that copied; 0: none
+     // Pipelining (dreamcomp): render() returns once the frame is submitted; the CPU waits for it
+     // only when it next needs the command buffer or the pixels.
+     bool pending_ = false;
+diff --git a/engine/render/include/dream/render/vk/resources.h b/engine/render/include/dream/render/vk/resources.h
+index 48fc9f8..3f3ffd2 100644
+--- a/engine/render/include/dream/render/vk/resources.h
++++ b/engine/render/include/dream/render/vk/resources.h
+@@ -42,6 +42,7 @@ public:
+         return *this;
+     }
+ 
++    bool cached = false;  // set before ensure(): memory the processor reads fast, where there is some (dreamcomp)
+     // Grows the buffer when `bytes` exceeds what is already allocated; keeps it otherwise, so a
+     // steady frame size allocates once.
+     bool ensure(const Context& ctx, VkDeviceSize bytes, VkBufferUsageFlags usage);
+diff --git a/engine/render/src/vk/offscreen.cpp b/engine/render/src/vk/offscreen.cpp
+index 425676e..8b36a57 100644
+--- a/engine/render/src/vk/offscreen.cpp
++++ b/engine/render/src/vk/offscreen.cpp
+@@ -154,6 +154,8 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height)
+         error_ = "vkCreateFence failed for the offscreen target";
+         return false;
+     }
++    readback_.cached = true;
++    copied_frame_ = 0;
+     if (!readback_.ensure(ctx, static_cast<VkDeviceSize>(width) * height * 4,
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+         error_ = "could not allocate the readback buffer";
+@@ -315,13 +317,16 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+ 
+     // The render pass left the colour image as a transfer source, so the copy needs no barrier of
+     // its own; the subpass dependency above orders it.
+-    if (readback) {
++    const bool copy_out = readback || copy_next_;
++    copy_next_ = false;
++    if (copy_out) {
+         VkBufferImageCopy copy{};
+         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+         copy.imageExtent = {extent_.width, extent_.height, 1};
+         vkCmdCopyImageToBuffer(cmd_, output(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                readback_.handle(), 1, &copy);
+-    } else {
++    }
++    if (!readback) {
+         // Direct present: hand the image to the fragment shader instead of copying it out.
+         VkImageMemoryBarrier b{};
+         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+@@ -332,7 +337,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+         b.image = output();
+         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+-        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+     }
+     if (vkEndCommandBuffer(cmd_) != VK_SUCCESS) {
+@@ -352,8 +357,10 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
+     pending_ = true;
+     // With readback on, callers read pixels() straight after: it waits there.
+     have_pixels_ = false;
+-    host_frame_ = readback;
++    host_frame_ = copy_out;
+     ++frames;
++    if (copy_out)
++        copied_frame_ = frames;
+     return true;
+ }
+ 
+@@ -412,6 +419,15 @@ bool Offscreen::copy_to_host() {
+     return vkWaitForFences(ctx_->device(), 1, &fence_, VK_TRUE, 1'000'000'000ull) == VK_SUCCESS;
+ }
+ 
++const std::uint32_t* Offscreen::copied() noexcept {
++    if (!copied_frame_)
++        return nullptr;
++    // A later render has waited for that frame already.
++    if (frames == copied_frame_ && pending_ && vkGetFenceStatus(ctx_->device(), fence_) != VK_SUCCESS)
++        return nullptr;
++    return static_cast<const std::uint32_t*>(readback_.mapped());
++}
++
+ const std::uint32_t* Offscreen::pixels() noexcept {
+     if (!have_pixels_ && host_frame_ && wait())
+         have_pixels_ = true;  // the render itself copied it; it only had to finish
+diff --git a/engine/render/src/vk/resources.cpp b/engine/render/src/vk/resources.cpp
+index 2819b95..da2f5a9 100644
+--- a/engine/render/src/vk/resources.cpp
++++ b/engine/render/src/vk/resources.cpp
+@@ -40,9 +40,12 @@ bool HostBuffer::ensure(const Context& ctx, VkDeviceSize bytes, VkBufferUsageFla
+ 
+     VkMemoryRequirements req{};
+     vkGetBufferMemoryRequirements(device_, buffer_, &req);
+-    const std::uint32_t type = find_memory_type(
+-        ctx.physical_device(), req.memoryTypeBits,
+-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++    constexpr VkMemoryPropertyFlags plain = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    std::uint32_t type = UINT32_MAX;
++    if (cached)
++        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits, plain | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++    if (type == UINT32_MAX)
++        type = find_memory_type(ctx.physical_device(), req.memoryTypeBits, plain);
+     if (type == UINT32_MAX) {
+         destroy();
+         return false;
+diff --git a/engine/runtime/CMakeLists.txt b/engine/runtime/CMakeLists.txt
+index 407ee86..50bc4bf 100644
+--- a/engine/runtime/CMakeLists.txt
++++ b/engine/runtime/CMakeLists.txt
+@@ -16,6 +16,7 @@ add_library(dream_runtime STATIC
+   src/pvr/spg.cpp
+   src/pvr/core.cpp
+   src/system.cpp
++  src/state.cpp
+   src/gdrom/cdda.cpp
+   src/gdrom/track_file.cpp
+   src/gdrom/disc.cpp
+@@ -30,7 +31,9 @@ add_library(dream_runtime STATIC
+ target_include_directories(dream_runtime PUBLIC include)
+ # libchdr (BSD-3, third_party) for CHD disc images; the static target avoids a runtime DLL search.
+ target_include_directories(dream_runtime SYSTEM PUBLIC ${DREAM_ROOT}/third_party/libchdr/include)
+-target_link_libraries(dream_runtime PUBLIC chdr-static)
++target_link_libraries(dream_runtime PUBLIC chdr-static PRIVATE miniz)
++# state.cpp packs saved states with the miniz that libchdr brings along.
++target_include_directories(dream_runtime SYSTEM PRIVATE $<TARGET_PROPERTY:miniz,SOURCE_DIR> $<TARGET_PROPERTY:miniz,INCLUDE_DIRECTORIES>)
+ dream_target_defaults(dream_runtime)
+ add_library(dream::runtime ALIAS dream_runtime)
+ 
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index e171c88..23b97f7 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -24,6 +24,7 @@
+ #include <fstream>
+ #include <iterator>
+ #include <set>
++#include <optional>
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
+@@ -33,7 +34,9 @@
+ #include "dream/runtime/aica/rtc.h"
+ #include "dream/runtime/gdrom/disc.h"
+ #include "dream/runtime/gdrom/mod_disc.h"
++#include "dream/runtime/fenv.h"
+ #include "dream/runtime/sha1.h"
++#include "dream/runtime/state.h"
+ #include "dream/runtime/host_ext.h"
+ #include "dream/runtime/hle/bios.h"
+ #include "dream/runtime/holly/g2dma.h"
+@@ -76,6 +79,55 @@ struct StopRun {
+     const char* why;
+ };
+ 
++// The run goes on elsewhere: from a state, or from the start (empty).
++struct GoTo {
++    std::vector<std::uint8_t> data;
++};
++
++// Keeping the state while the title runs (--state-dir). Saved at the title's next rest point after a while, before a
++// pause, and before the run ends or goes elsewhere.
++struct Keeping {
++    static constexpr auto kEvery = std::chrono::seconds(10);
++    static constexpr auto kKeepEvery = std::chrono::minutes(10);
++    static constexpr unsigned kPatience = 300;  // frames to wait for a rest point, such as while loading
++
++    std::unique_ptr<dream::StateKeeper> keeper;
++    std::chrono::steady_clock::time_point saved{}, kept{};
++    bool now = false;            // wanted at the next rest point
++    bool fresh = true;           // the next save leaves the state that is there as an older one
++    const char* why = nullptr;   // the run ends after the save
++    std::optional<std::vector<std::uint8_t>> go_to;
++    unsigned waited = 0, pause_waited = 0;
++    double worst_ms = 0.0, total_ms = 0.0;
++    std::uint64_t saves = 0;
++
++    bool leaving() const { return why || go_to; }
++    void leave_now() const {
++        if (why)
++            throw StopRun{why};
++        throw GoTo{*go_to};
++    }
++    void stop(const char* reason) {
++        if (!keeper)
++            throw StopRun{reason};
++        why = reason;
++        now = true;
++    }
++    // Each vblank, once leaving() holds.
++    void wait_or_leave() {
++        if (++waited > kPatience)
++            leave_now();
++    }
++    // Whether the state is saved and the title may stand still.
++    bool may_pause() {
++        if (!keeper || pause_waited > 10 || std::chrono::steady_clock::now() - saved < std::chrono::milliseconds(100))
++            return true;
++        now = true;
++        ++pause_waited;
++        return false;
++    }
++};
++
+ // The guest program counter in the context is only refreshed where the emitted code checks for an
+ // interrupt, so it names the last such point and not the instruction that faulted. The host stack
+ // does name it: every guest function is a real C++ function called `fn_<address>`, so walking the
+@@ -173,7 +225,8 @@ struct DisplaySync {
+     }
+     double note_guest_frame(std::uint64_t cycles) {
+         double s = 0;
+-        if (last_cycles && cycles > last_cycles) {
++        // Over a second is no frame: the title went on from another state.
++        if (last_cycles && cycles > last_cycles && cycles - last_cycles < 200'000'000) {
+             s = static_cast<double>(cycles - last_cycles) / 200e6;
+             guest_frame_s = guest_frame_s == 0 ? s : guest_frame_s * 0.95 + s * 0.05;
+         }
+@@ -310,6 +363,60 @@ struct Pacing {
+     }
+ };
+ 
++// What the display list alone does not say about a frame.
++void describe_geometry(const dream::pvr::Core& pvr, dream::render::DisplayList& decoder, dream::render::vk::FrameGeometry& geometry) {
++    // TEXT_CONTROL: stride textures (video frames packed into a wider texture) read their
++    // rows at (bits 0-4) * 32 texels, not at the declared width.
++    decoder.frame().text_control = pvr.reg(0x0E4);
++    // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
++    geometry.alpha_ref = static_cast<float>(pvr.reg(0x11C) & 0xFFu) / 255.0f;
++    geometry.shadow_scale = static_cast<float>(pvr.reg(0x074) & 0xFFu) / 256.0f;
++    dream::render::describe_fog(pvr.reg_block(), geometry.fog);
++    // Auto-sort: with FPU_PARAM_CFG bit 21 the region array's per-tile PreSort bit decides
++    // (not read yet: games that use type-2 headers sort, as Soulcalibur's tiles all do);
++    // otherwise ISP_FEED_CFG bit 0 clear means the hardware sorts.
++    geometry.autosort = (pvr.reg(0x07C) & (1u << 21)) != 0 || (pvr.reg(0x098) & 1u) == 0;
++}
++
++// Single pictures of a run without a window (dreamcomp, HostControls::take_picture). The GPU is opened for the first.
++struct Photographer {
++    std::string file;  // wanted; empty: none
++    float aspect = 4.0f / 3.0f;
++
++    void draw(const std::vector<std::uint32_t>& stream, dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) {
++        const std::string to = std::exchange(file, {});
++        const auto h = 960u, w = static_cast<std::uint32_t>(static_cast<float>(h) * aspect + 0.5f);
++        const auto palette = static_cast<dream::render::PaletteFormat>(pvr.reg(0x108) & 3u);
++        if (!offscreen.width()) {
++            if (!context.create({}, false) || !offscreen.create(context, w, h) || !renderer.create(context, offscreen.render_pass())) {
++                std::fprintf(stderr, "picture: %s%s%s\n", context.error().c_str(), offscreen.error().c_str(), renderer.error().c_str());
++                return;
++            }
++            renderer.set_memory(memory.vram(), dream::mem::DcMemory::kVramSize, pvr.reg_block() + 0x1000 / 4, palette);
++        }
++        decoder.reset();
++        decoder.feed_stream(stream.data(), stream.size());
++        dream::render::add_background(decoder.frame(), pvr.reg_block(), memory.vram(), dream::mem::DcMemory::kVramSize);
++        dream::render::clip_far_polygons(decoder.frame());
++        for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
++        describe_geometry(pvr, decoder, geometry);
++        renderer.textures().begin_frame();
++        renderer.textures().invalidate_range(0, dream::mem::DcMemory::kVramSize, false);  // a long time since the last one
++        renderer.textures().set_palette(pvr.reg_block() + 0x1000 / 4, palette);
++        dream::Picture picture;
++        if (offscreen.render(renderer, decoder.frame(), geometry))
++            picture.take(offscreen.pixels(), offscreen.width(), offscreen.height(), aspect);
++        std::printf("picture %s: %s\n", to.c_str(), picture.save(std::filesystem::u8path(to)) ? "written" : "NOT written");
++    }
++
++private:
++    dream::render::vk::Context context;
++    dream::render::vk::Offscreen offscreen;
++    dream::render::vk::Renderer renderer;
++    dream::render::DisplayList decoder;
++    dream::render::vk::FrameGeometry geometry;
++};
++
+ struct Live {
+     Live(dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) : memory_(memory), pvr_(pvr) {}
+     Pacing pacing;
+@@ -479,18 +586,8 @@ struct Live {
+         if (!no_far_clip)
+             far_clipped += dream::render::clip_far_polygons(decoder.frame());
+         for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
+-        // TEXT_CONTROL: stride textures (video frames packed into a wider texture) read their
+-        // rows at (bits 0-4) * 32 texels, not at the declared width.
+-        decoder.frame().text_control = pvr_.reg(0x0E4);
++        describe_geometry(pvr_, decoder, geometry);
+         const dream::render::Frame& frame = decoder.frame();
+-        // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
+-        geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
+-        geometry.shadow_scale = static_cast<float>(pvr_.reg(0x074) & 0xFFu) / 256.0f;
+-        dream::render::describe_fog(pvr_.reg_block(), geometry.fog);
+-        // Auto-sort: with FPU_PARAM_CFG bit 21 the region array's per-tile PreSort bit decides
+-        // (not read yet: games that use type-2 headers sort, as Soulcalibur's tiles all do);
+-        // otherwise ISP_FEED_CFG bit 0 clear means the hardware sorts.
+-        geometry.autosort = (pvr_.reg(0x07C) & (1u << 21)) != 0 || (pvr_.reg(0x098) & 1u) == 0;
+         // Palette memory is re-read every render but only invalidates the cache when it has
+         // actually changed, which is rare; dropping it every frame would decode every texture
+         // every frame.
+@@ -996,6 +1093,35 @@ struct Live {
+         dream::render::draw_text(px, w, w, h, margin, margin, line, style);
+     }
+ 
++    // What the player sees now, small, to go with a saved state. False: not yet, ask again at the next rest point; the
++    // next render hands its frame over without anyone waiting for it. `at_once` waits instead.
++    bool small_picture(dream::Picture& out, bool at_once) {
++        const auto take = [&](const std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
++            const float a = dream::render::vk::present_options().display_aspect;
++            out.take(px, w, h, a > 0.0f ? a : static_cast<float>(w) / static_cast<float>(std::max(1u, h)));
++            picture_asked = 0;
++            return true;
++        };
++        if (!have_frame)
++            return true;
++        if (!from_renderer)
++            return take(pixels.data(), shown.width, shown.height);
++        if (at_once)
++            return take(offscreen.pixels(), offscreen.width(), offscreen.height());
++        if (!picture_asked) {
++            offscreen.copy_next();
++            picture_asked = guest_frame + 1;
++            return false;
++        }
++        if (const std::uint32_t* px = offscreen.copied())
++            return take(px, offscreen.width(), offscreen.height());
++        if (guest_frame + 1 - picture_asked < 60)
++            return false;
++        picture_asked = 0;  // nothing was drawn for a second: a state without a picture
++        return true;
++    }
++    std::uint64_t picture_asked = 0;  // guest frame + 1; 0: not asked
++
+     void screenshot() {
+         char base[64];
+         std::snprintf(base, sizeof base, "screenshot-%03u.ppm", screenshots++);
+@@ -1757,6 +1883,7 @@ int main(int argc, char** argv) {
+     // nobody chose is indistinguishable from a crash, and the flag is right there for the runs
+     // that do want bounding: every headless check in this repository passes it explicitly.
+     std::uint64_t max_frames = 0, max_seconds = 0, sample_every = 0;
++    bool quit_asked = false;  // HostControls::quit in a run without a window
+     bool interpret_all = false;  // dev builds: run everything through the interpreter
+     std::string wav;             // --wav FILE: record the AICA output (16-bit stereo 44.1 kHz)
+     std::string dump_aram;       // --dump-aram FILE: write the 2 MB of sound RAM at the stop
+@@ -1850,6 +1977,11 @@ int main(int argc, char** argv) {
+     // be compared. Any non-zero value will do; the number itself only changes the date a title
+     // shows.
+     std::uint64_t rtc_seed = 0;
++    // Going on where the player left (runtime/state.h). The first two are for tests.
++    std::vector<std::pair<std::uint64_t, std::string>> states_wanted;  // --save-state, in the order of the frames
++    std::string resume_from, state_dir, go_on_from;
++    bool go_on = false;
++    Keeping keeping;
+     // --write-hash FILE: one line per frame with a rolling hash of every guest memory write. Two
+     // runs that agree line for line did the same thing; the first line that differs is the frame
+     // the divergence began (docs/differential-harness.md).
+@@ -1878,6 +2010,17 @@ int main(int argc, char** argv) {
+             report = argv[++i];
+         else if (!std::strcmp(argv[i], "--stop-on-ta"))
+             stop_on_ta = true;
++        else if (!std::strcmp(argv[i], "--save-state") && i + 2 < argc) {
++            const std::uint64_t at = std::strtoull(argv[++i], nullptr, 0);
++            states_wanted.emplace_back(at, argv[++i]);
++        } else if (!std::strcmp(argv[i], "--resume") && i + 1 < argc)
++            resume_from = argv[++i];
++        else if (!std::strcmp(argv[i], "--state-dir") && i + 1 < argc)
++            state_dir = argv[++i];
++        else if (!std::strcmp(argv[i], "--continue"))
++            go_on = true;
++        else if (!std::strcmp(argv[i], "--continue-from") && i + 1 < argc)
++            go_on_from = argv[++i];
+         else if (!std::strcmp(argv[i], "--max-frames") && i + 1 < argc)
+             max_frames = std::strtoull(argv[++i], nullptr, 0);
+         else if (!std::strcmp(argv[i], "--dump") && i + 1 < argc)
+@@ -2472,6 +2615,19 @@ int main(int argc, char** argv) {
+     // headless run uses. Both hooks may already be taken (--dump-ta captures renders, the scripted
+     // presses run at vblank), so each is chained rather than replaced.
+     std::unique_ptr<Live> live;
++    Photographer photographer;
++    if (!window_mode) {
++        dream::host::host_controls().quit = [&quit_asked] { quit_asked = true; };
++        dream::host::host_controls().take_picture = [&photographer](std::string file, float aspect) {
++            photographer.file = std::move(file), photographer.aspect = aspect;
++        };
++        pvr.on_render = [&, before = std::move(pvr.on_render)](const std::vector<std::uint32_t>& stream) {
++            if (before)
++                before(stream);
++            if (!photographer.file.empty())
++                photographer.draw(stream, sys.memory, pvr);
++        };
++    }
+     if (window_mode) {
+         live = std::make_unique<Live>(sys.memory, pvr);
+         live->writeback = writeback;
+@@ -2614,6 +2770,10 @@ int main(int argc, char** argv) {
+                                  due = std::chrono::steady_clock::time_point{}]() mutable {
+             if (previous_vblank)
+                 previous_vblank();
++            if (keeping.leaving()) {
++                keeping.wait_or_leave();
++                return;
++            }
+             const auto vblank_at = std::chrono::steady_clock::now();
+             auto& sync = live->sync;
+             if (live->pacing.input_read.time_since_epoch().count() != 0 &&
+@@ -2637,14 +2797,14 @@ int main(int argc, char** argv) {
+             }
+             live->pacing.presenting();
+             if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+-                throw StopRun{"the window was closed"};
++                return keeping.stop("the window was closed");
+             // The binding screen stops the guest rather than drawing over a running one: nobody
+             // rebinds a control mid-corner, and a control being captured cannot also be played.
+             // The window keeps presenting, so the screen still draws and still answers the player.
+             if (live->menu.is_open()) {
+                 while (live->menu.is_open()) {
+                     if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+-                        throw StopRun{"the window was closed"};
++                        return keeping.stop("the window was closed");
+                     // Enough to keep the screen responsive without spinning a core on a still
+                     // picture; the guest clock is not advancing, so there is nothing to keep up
+                     // with.
+@@ -2662,19 +2822,22 @@ int main(int argc, char** argv) {
+                         return true;
+                 return false;
+             };
+-            if (ext_paused()) {
++            if (ext_paused() && keeping.may_pause()) {
+                 // Not over a film or a loading picture: those were not drawn from a list.
+                 const bool drawn = live->from_renderer;
+                 std::printf("paused by an extension at frame %llu\n",
+                             static_cast<unsigned long long>(sys.spg.frames()));
++                keeping.pause_waited = 0;
+                 while (ext_paused()) {
+                     for (auto* e : dream::host::extensions()) e->on_paused_tick();
++                    if (keeping.leaving())
++                        return;
+                     if (drawn && !live->last_stream.empty()) {
+                         const std::vector<std::uint32_t> stream = live->last_stream;
+                         live->render(stream);
+                     }
+                     if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+-                        throw StopRun{"the window was closed"};
++                        return keeping.stop("the window was closed");
+                     std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                 }
+                 std::printf("resumed\n");
+@@ -2686,7 +2849,7 @@ int main(int argc, char** argv) {
+             // 10 ms at scale 2) by the time the game saw it.
+             auto read_pads = [&] {
+                 if (!live->poll_input())
+-                    throw StopRun{"the window was closed"};
++                    return keeping.stop("the window was closed");
+                 // Scripted presses win while they are held, so --press still works with a window
+                 // open.
+                 if (!playing && (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu))
+@@ -2953,6 +3116,8 @@ int main(int argc, char** argv) {
+         }
+         if (max_frames && sys.spg.frames() >= max_frames)
+             throw StopRun{"frame limit"};
++        if (quit_asked)
++            throw StopRun{"an extension asked"};
+         if (max_seconds && now >= max_seconds * 200'000'000ull)
+             throw StopRun{"time limit"};
+         sys.sched.request(tick, period);
+@@ -3065,6 +3230,137 @@ int main(int argc, char** argv) {
+     }();
+     sys.sched.profile = host_profile;
+     for (auto* e : dream::host::extensions()) e->on_start(sys);
++    // The whole console, and where the guest goes on.
++    std::uint32_t resume_pc = 0;
++    const auto machine = [&](dream::StateIo& io, std::uint32_t& pc) {
++        sys.state(io, pc);
++        pvr.state(io);
++        sysblock.state(io);
++        g2.state(io);
++        dmac.state(io);
++        maple.state(io);
++        aica.state(io);
++        bios.state(io);
++        dream::aica::Rtc clock = aica_rtc;
++        clock.state(io);
++        if (rtc_seed)  // else the console's clock shows the present
++            aica_rtc.set(clock);
++        for (auto* e : dream::host::extensions()) e->state(sys, io);
++        io.section("end");
++    };
++    const std::uint32_t boot_pr = sys.ctx.pr;
++    std::vector<std::uint8_t> machine_data;
++    std::string state_key;
++    for (auto* e : dream::host::extensions()) e->rest_loop(sys.rest_lo, sys.rest_hi);
++    if (sys.rest_hi) {
++        dream::StateIo io(machine_data, true);
++        std::uint32_t pc = 0;
++        machine(io, pc);
++        state_key = "1 " + cfg.sha1_1st_read + ' ' + std::to_string(io.shape());
++        for (auto* e : dream::host::extensions()) state_key += ' ' + e->state_key();
++    }
++    if (!resume_from.empty()) {
++        std::string why;
++        std::vector<std::uint8_t> data = dream::StateFile::read(resume_from, state_key, why);
++        if (data.empty()) {
++            std::fprintf(stderr, "cannot go on from %s: %s\n", resume_from.c_str(), why.c_str());
++            return 2;
++        }
++        dream::StateIo io(data, false);
++        machine(io, resume_pc);
++        std::printf("going on at guest frame %llu\n", static_cast<unsigned long long>(sys.spg.frames()));
++    }
++    const std::vector<std::uint8_t> boot_data = sys.rest_hi ? machine_data : std::vector<std::uint8_t>();
++    // From a state, or from the start (empty, or when it is of no use).
++    const auto go_to = [&](std::vector<std::uint8_t> data) {
++        const bool wanted = !data.empty();
++        if (wanted) try {
++                dream::StateIo io(data, false);
++                machine(io, resume_pc);
++                std::printf("going on at guest frame %llu\n", static_cast<unsigned long long>(sys.spg.frames()));
++                return true;
++            } catch (const std::exception& e) {
++                std::printf("not going on: %s\n", e.what());
++            }
++        data = boot_data;
++        dream::StateIo io(data, false);
++        machine(io, resume_pc);
++        std::printf("starting from the beginning\n");
++        return !wanted;
++    };
++    const auto read_state = [&](const std::filesystem::path& file) {
++        std::string why;
++        std::vector<std::uint8_t> data = dream::StateFile::read(file, state_key, why);
++        std::printf("state %s: %s\n", file.string().c_str(), data.empty() ? why.c_str() : "read");
++        return data;
++    };
++    if (sys.rest_hi && !state_dir.empty()) {
++        if (go_on)
++            for (const auto& f : dream::StateKeeper::files(state_dir))
++                if (auto data = read_state(f); !data.empty() && go_to(std::move(data)))
++                    break;
++        if (!go_on_from.empty())
++            if (auto data = read_state(go_on_from); !data.empty())
++                go_to(std::move(data));
++        keeping.keeper = std::make_unique<dream::StateKeeper>(state_dir, state_key);
++        keeping.keeper->warm(boot_data.size() + (12u << 20));
++        keeping.saved = keeping.kept = std::chrono::steady_clock::now();
++        dream::host::host_controls().go_to_state = [&](std::string file) {
++            std::vector<std::uint8_t> data;
++            if (!file.empty() && (data = read_state(file)).empty())
++                return false;
++            keeping.go_to = std::move(data);  // read now: the save before leaving renames the older files
++            return keeping.now = true;  // over the last one; the first save afterwards makes it an older one
++        };
++        dream::host::host_controls().state_key = state_key;
++        dream::host::host_controls().save_here = [&keeping](int slot) { return keeping.keeper->keep_here(slot); };
++        sys.on_rest = [&](std::uint32_t pc) {
++            const auto a = std::chrono::steady_clock::now();
++            if (!keeping.now && a - keeping.saved < Keeping::kEvery)
++                return;
++            std::vector<std::uint8_t>* data = keeping.keeper->begin(keeping.leaving());
++            if (!data)
++                return;  // the last one is still being written
++            dream::Picture picture;
++#ifdef DREAM_WITH_RENDERER
++            if (live && !live->small_picture(picture, keeping.now))
++                return;
++#endif
++            dream::StateIo io(*data, true);
++            machine(io, pc);
++            if (a - keeping.kept > Keeping::kKeepEvery)
++                keeping.fresh = true;
++            if (keeping.fresh)
++                keeping.kept = a;
++            keeping.keeper->commit(keeping.fresh, std::move(picture));
++            keeping.fresh = keeping.now = false;
++            keeping.saved = std::chrono::steady_clock::now();
++            const double ms = std::chrono::duration<double, std::milli>(keeping.saved - a).count();
++            keeping.worst_ms = std::max(keeping.worst_ms, ms);
++            keeping.total_ms += ms;
++            ++keeping.saves;
++            if (keeping.leaving())
++                keeping.leave_now();
++        };
++    }
++    dream::StateFile state_file;
++    std::size_t states_written = 0;
++    if (!states_wanted.empty())
++        sys.on_rest = [&](std::uint32_t pc) {
++            if (states_written == states_wanted.size() || sys.spg.frames() < states_wanted[states_written].first)
++                return;
++            const std::string& state_to = states_wanted[states_written++].second;
++            machine_data.clear();
++            const auto a = std::chrono::steady_clock::now();
++            dream::StateIo io(machine_data, true);
++            machine(io, pc);
++            const auto b = std::chrono::steady_clock::now();
++            const bool ok = state_file.write(state_to, state_key, machine_data);
++            const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
++            std::printf("state at guest frame %llu, pc 0x%08x: %s, %zu bytes, copied in %.1f ms, written in %.1f ms\n",
++                        static_cast<unsigned long long>(sys.spg.frames()), pc, ok ? "written" : "NOT written",
++                        machine_data.size(), ms(b - a), ms(std::chrono::steady_clock::now() - b));
++        };
+     const auto t0 = std::chrono::steady_clock::now();
+     auto run_title = [&] {
+     if (!profile_file.empty())
+@@ -3110,7 +3406,37 @@ int main(int argc, char** argv) {
+         {
+             (void)interpret_all;
+             (void)entry;
+-            dream::sh4::run_guest(sys.ctx, sys.memory, cfg.entry);
++            const auto run = [&] {
++                if (!resume_pc) {
++                    dream::sh4::run_guest(sys.ctx, sys.memory, cfg.entry);
++                    return;
++                }
++                // As after a task switch: the guest's stack is in its memory, and every return finds its way from there.
++                // run_guest ends at the PR it was started with, so that has to be the boot's.
++                static std::uint32_t at, pr;
++                at = resume_pc;
++                pr = sys.ctx.pr;
++                sys.ctx.pr = boot_pr;
++                dream::fenv::apply(dream::fenv::from_fpscr(sys.ctx.fpscr));  // this may be another thread
++                dream::sh4::run_guest(sys.ctx, sys.memory, [](dream::sh4::Ctx& c, dream::Memory& m) {
++                    c.pr = pr;
++                    dream::sh4::nonlocal_return(c, m, at);
++                });
++            };
++            for (;;) {
++                std::vector<std::uint8_t> data;
++                try {
++                    run();
++                    break;
++                } catch (GoTo& g) {
++                    data = std::move(g.data);
++                }
++                keeping.go_to.reset();
++                keeping.waited = 0;
++                go_to(std::move(data));
++                keeping.saved = keeping.kept = std::chrono::steady_clock::now();
++                keeping.fresh = true;
++            }
+         }
+     } catch (const StopRun& s) {
+         stop = s.why;
+@@ -3142,7 +3468,15 @@ int main(int argc, char** argv) {
+     } else
+ #endif
+         run_title();
++    if (keeping.keeper) {
++        keeping.keeper->finish();
++        std::printf("state kept %llu times in %s: %.1f ms each, %.1f ms at most\n",
++                    static_cast<unsigned long long>(keeping.saves), state_dir.c_str(),
++                    keeping.total_ms / static_cast<double>(std::max<std::uint64_t>(1, keeping.saves)), keeping.worst_ms);
++    }
+     for (auto* e : dream::host::extensions()) e->on_stop(sys, stop);
++    dream::host::host_controls().go_to_state = nullptr;
++    dream::host::host_controls().save_here = nullptr;
+     const double host_s =
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+     if (host_profile && host_s > 0.0) {
+diff --git a/engine/runtime/include/dream/runtime/aica/aica.h b/engine/runtime/include/dream/runtime/aica/aica.h
+index 1ac2d5e..c9f91ba 100644
+--- a/engine/runtime/include/dream/runtime/aica/aica.h
++++ b/engine/runtime/include/dream/runtime/aica/aica.h
+@@ -11,6 +11,7 @@
+ #include <cstdint>
+ #include <functional>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/aica/arm7.h"
+ #include "dream/runtime/aica/mixer.h"
+ #include "dream/runtime/holly/intc.h"
+@@ -68,6 +69,8 @@ public:
+                   dsp_writes = 0, internal_dma_requests = 0, scpu_to_arm = 0, scpu_to_sh4 = 0,
+                   arm_side_reg_writes = 0, sh4_side_reg_writes = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     std::uint32_t reg_read(std::uint32_t offset, unsigned size);
+     void reg_write(std::uint32_t offset, std::uint32_t value, unsigned size);
+diff --git a/engine/runtime/include/dream/runtime/aica/arm7.h b/engine/runtime/include/dream/runtime/aica/arm7.h
+index a57b5d2..7719b73 100644
+--- a/engine/runtime/include/dream/runtime/aica/arm7.h
++++ b/engine/runtime/include/dream/runtime/aica/arm7.h
+@@ -7,6 +7,8 @@
+ 
+ #include <cstdint>
+ 
++#include "dream/runtime/state.h"
++
+ namespace dream::aica {
+ 
+ // What the ARM7 sees: 2 MB of sound RAM mirrored through 0x007FFFFF and the AICA registers at
+@@ -100,6 +102,8 @@ public:
+     std::uint64_t instructions = 0, fiqs = 0, swis = 0, undefined_ops = 0;
+     std::uint64_t fiqs_by_level[8] = {};
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     template <typename T>
+     T read(std::uint32_t addr);
+diff --git a/engine/runtime/include/dream/runtime/aica/mixer.h b/engine/runtime/include/dream/runtime/aica/mixer.h
+index 34972c8..3d5bc33 100644
+--- a/engine/runtime/include/dream/runtime/aica/mixer.h
++++ b/engine/runtime/include/dream/runtime/aica/mixer.h
+@@ -14,6 +14,8 @@
+ #include <cstdint>
+ #include <functional>
+ 
++#include "dream/runtime/state.h"
++
+ namespace dream::gdrom {
+ class CdAudio;
+ }
+@@ -103,6 +105,8 @@ public:
+ 
+     struct Channel;  // defined in mixer.cpp
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     std::uint8_t* regs_;
+     std::uint8_t* aram_;
+diff --git a/engine/runtime/include/dream/runtime/aica/rtc.h b/engine/runtime/include/dream/runtime/aica/rtc.h
+index bcbc064..52370f7 100644
+--- a/engine/runtime/include/dream/runtime/aica/rtc.h
++++ b/engine/runtime/include/dream/runtime/aica/rtc.h
+@@ -6,6 +6,7 @@
+ 
+ #include <cstdint>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ 
+ namespace dream::aica {
+@@ -54,6 +55,9 @@ public:
+         }
+     }
+ 
++    void state(StateIo& io) { io(seconds_, enable_); }
++    void set(const Rtc& r) noexcept { seconds_ = r.seconds_, enable_ = r.enable_; }
++
+ private:
+     std::uint32_t seconds_;
+     std::uint32_t enable_ = 0;
+diff --git a/engine/runtime/include/dream/runtime/gdrom/cdda.h b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+index 036ccec..6f34ff6 100644
+--- a/engine/runtime/include/dream/runtime/gdrom/cdda.h
++++ b/engine/runtime/include/dream/runtime/gdrom/cdda.h
+@@ -11,6 +11,7 @@
+ #include <filesystem>
+ #include <memory>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/gdrom/disc.h"
+ 
+ namespace dream::gdrom {
+@@ -26,6 +27,7 @@ public:
+     bool rewind();                                       // to the loop start
+     // To a sample position; one past the end lands where the loop would have it.
+     bool seek(std::uint64_t sample);
++    std::uint64_t position() const;  // of the next sample
+ 
+ private:
+     struct Impl;
+@@ -80,6 +82,8 @@ public:
+ 
+     std::uint64_t plays = 0, sectors = 0, missed_sectors = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     static constexpr std::uint32_t kReadAhead = 8;
+ 
+diff --git a/engine/runtime/include/dream/runtime/hle/bios.h b/engine/runtime/include/dream/runtime/hle/bios.h
+index 4a5af55..72b0f0a 100644
+--- a/engine/runtime/include/dream/runtime/hle/bios.h
++++ b/engine/runtime/include/dream/runtime/hle/bios.h
+@@ -9,6 +9,7 @@
+ #include <map>
+ #include <string>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/gdrom/cdda.h"
+ #include "dream/runtime/gdrom/disc.h"
+ #include "dream/runtime/hle/flash.h"
+@@ -74,6 +75,8 @@ public:
+ 
+     Flash& flash() noexcept { return flash_; }
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     Language lang_ = Language::English;
+     Region region_ = Region::Usa;
+diff --git a/engine/runtime/include/dream/runtime/holly/g2dma.h b/engine/runtime/include/dream/runtime/holly/g2dma.h
+index 26f833e..5281d25 100644
+--- a/engine/runtime/include/dream/runtime/holly/g2dma.h
++++ b/engine/runtime/include/dream/runtime/holly/g2dma.h
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cstdint>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sched/scheduler.h"
+@@ -35,6 +36,8 @@ public:
+     }
+     std::uint64_t transfers = 0, bytes = 0, refused = 0, to_aica_ram = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void start(unsigned channel);
+     void finish(unsigned channel);
+diff --git a/engine/runtime/include/dream/runtime/holly/intc.h b/engine/runtime/include/dream/runtime/holly/intc.h
+index ec29bf6..380f5d8 100644
+--- a/engine/runtime/include/dream/runtime/holly/intc.h
++++ b/engine/runtime/include/dream/runtime/holly/intc.h
+@@ -5,6 +5,7 @@
+ 
+ #include <cstdint>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sh4/intc.h"
+ 
+@@ -74,6 +75,8 @@ public:
+     std::uint32_t iml4nrm = 0, iml4ext = 0, iml4err = 0;
+     std::uint32_t iml6nrm = 0, iml6ext = 0, iml6err = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void recompute();
+     sh4::Intc& cpu_;
+diff --git a/engine/runtime/include/dream/runtime/holly/sysblock.h b/engine/runtime/include/dream/runtime/holly/sysblock.h
+index 60032bb..4fc16fe 100644
+--- a/engine/runtime/include/dream/runtime/holly/sysblock.h
++++ b/engine/runtime/include/dream/runtime/holly/sysblock.h
+@@ -10,6 +10,7 @@
+ #include <cstdint>
+ #include <functional>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/pvr/core.h"
+@@ -45,6 +46,8 @@ public:
+         std::uint32_t dmaor = 0, src = 0, dst = 0, len = 0;
+     } first_refused, last_refused;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void ch2_dma();
+     sh4::Dmac& dmac_;
+diff --git a/engine/runtime/include/dream/runtime/host_ext.h b/engine/runtime/include/dream/runtime/host_ext.h
+index 077164c..79ec197 100644
+--- a/engine/runtime/include/dream/runtime/host_ext.h
++++ b/engine/runtime/include/dream/runtime/host_ext.h
+@@ -20,6 +20,7 @@
+ #include <vector>
+ 
+ namespace dream {
++class StateIo;
+ class System;
+ }
+ namespace dream::render {
+@@ -48,6 +49,12 @@ public:
+     // guest's 640x480 screen space and may be edited: widescreen HUD correction, debug overlays.
+     virtual void on_frame(render::Frame& frame) { (void)frame; }
+     virtual void on_stop(System& sys, const char* why) { (void)sys, (void)why; }
++    // Going on where the player left (runtime/state.h). rest_loop: the loop in which the title waits for the next
++    // frame, false without one. state: what the extension itself has to keep; state_key: changes when what it
++    // keeps, or what it does to the guest, no longer fits older states.
++    virtual bool rest_loop(std::uint32_t& lo, std::uint32_t& hi) { (void)lo, (void)hi; return false; }
++    virtual void state(System& sys, StateIo& io) { (void)sys, (void)io; }
++    virtual std::string state_key() { return {}; }
+ 
+     // --- in-game overlay (window builds) -------------------------------------------------------
+     // An extension that draws a menu over the game returns true from wants_overlay(). The
+@@ -89,7 +96,7 @@ public:
+ // What an overlay may ask of the running launcher. Set by the launcher once its window is open;
+ // empty otherwise (headless), so callers check before calling.
+ struct HostControls {
+-    std::function<void()> quit;                  // end the run, as closing the window does
++    std::function<void()> quit;                  // end the run, as closing the window does (without one too)
+     std::function<void()> open_bindings;         // the controller binding screen (F1)
+     std::function<void(float)> set_rumble;       // 0..1
+     std::function<void(bool)> set_fullscreen;
+@@ -112,6 +119,16 @@ struct HostControls {
+     // then calls reload_bindings so the game uses them at once.
+     std::function<std::string()> bindings_path;
+     std::function<void()> reload_bindings;
++    // Goes on from a state file, or starts the title over (empty). The present state is kept as the youngest older
++    // one. False: that file is of no use. Empty function: this run keeps no states (dreamcomp).
++    std::function<bool(std::string)> go_to_state;
++    // Keeps the state saved last, which while the title is paused is the present one, in the player's place 1 to
++    // StateKeeper::kOlder.
++    std::function<bool(int)> save_here;
++    // What StateFile::key says for a file that this run can go on from.
++    std::string state_key;
++    // A run without a window only: the next frame the title draws goes into this PNG (Picture's size, `aspect` wide).
++    std::function<void(std::string file, float aspect)> take_picture;
+ };
+ 
+ inline HostControls& host_controls() {
+diff --git a/engine/runtime/include/dream/runtime/maple/maple.h b/engine/runtime/include/dream/runtime/maple/maple.h
+index c783048..bca5c2e 100644
+--- a/engine/runtime/include/dream/runtime/maple/maple.h
++++ b/engine/runtime/include/dream/runtime/maple/maple.h
+@@ -11,6 +11,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sched/scheduler.h"
+@@ -212,6 +213,8 @@ public:
+     // Diagnostics
+     std::uint64_t transfers = 0, frames = 0, no_device = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void start_dma();
+     void complete();
+diff --git a/engine/runtime/include/dream/runtime/mem/dc_memory.h b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+index 28885bd..b65db50 100644
+--- a/engine/runtime/include/dream/runtime/mem/dc_memory.h
++++ b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+@@ -14,6 +14,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/memory.h"
+ 
+ namespace dream::mem {
+@@ -263,6 +264,8 @@ public:
+     // The 32-bit VRAM view interleaves the two 4 MB banks word by word onto the 64-bit view.
+     static std::uint32_t vram_map32(std::uint32_t offset32) noexcept;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     static constexpr std::uint32_t kVramPageBits = 12;
+     std::array<std::uint64_t, (8u << 20 >> 12) / 64> vram_dirty_{};
+diff --git a/engine/runtime/include/dream/runtime/pvr/core.h b/engine/runtime/include/dream/runtime/pvr/core.h
+index 8c7b276..a48d673 100644
+--- a/engine/runtime/include/dream/runtime/pvr/core.h
++++ b/engine/runtime/include/dream/runtime/pvr/core.h
+@@ -9,6 +9,7 @@
+ #include <functional>
+ #include <vector>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/pvr/spg.h"
+@@ -54,6 +55,8 @@ public:
+     static bool header_is_64(std::uint32_t pcw) noexcept;
+     static bool vertex_is_64(std::uint32_t pcw) noexcept;
+ 
++    void state(StateIo& io) { io(lists, chunks, invalid, current_list, stream, state_, pending_v64_); }
++
+ private:
+     enum State { kNs, kPlv32, kPlv64, kMlv64, kPlhv32, kPlhv64, kPlv64H, kMlv64H };
+     State state_ = kNs;
+@@ -100,6 +103,8 @@ public:
+     // Render time model: fixed cost plus per parameter word.
+     std::uint64_t render_base_cycles = 200'000, render_cycles_per_word = 4;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void start_render();
+     void fifo_word(std::uint32_t addr, std::uint32_t value);
+diff --git a/engine/runtime/include/dream/runtime/pvr/spg.h b/engine/runtime/include/dream/runtime/pvr/spg.h
+index c7a1f38..6640a0b 100644
+--- a/engine/runtime/include/dream/runtime/pvr/spg.h
++++ b/engine/runtime/include/dream/runtime/pvr/spg.h
+@@ -7,6 +7,7 @@
+ #include <cstdint>
+ #include <functional>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sched/scheduler.h"
+@@ -41,6 +42,8 @@ public:
+                   spg_hblank = 0x007E0345, spg_load = 0x01060359, spg_vblank = 0x00150104,
+                   spg_width = 0x07F1933F;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void recalc();
+     void on_line();
+diff --git a/engine/runtime/include/dream/runtime/sched/scheduler.h b/engine/runtime/include/dream/runtime/sched/scheduler.h
+index 422b109..b3ca87d 100644
+--- a/engine/runtime/include/dream/runtime/sched/scheduler.h
++++ b/engine/runtime/include/dream/runtime/sched/scheduler.h
+@@ -9,6 +9,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "dream/runtime/state.h"
++
+ namespace dream::sched {
+ 
+ constexpr std::uint64_t kSh4Clock = 200'000'000;
+@@ -45,6 +47,8 @@ public:
+     };
+     const Stat& stat(int id) const { return events_[static_cast<std::size_t>(id)].stat; }
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     struct Event {
+         std::string name;
+diff --git a/engine/runtime/include/dream/runtime/sh4/dmac.h b/engine/runtime/include/dream/runtime/sh4/dmac.h
+index 8d57c1e..b0da87d 100644
+--- a/engine/runtime/include/dream/runtime/sh4/dmac.h
++++ b/engine/runtime/include/dream/runtime/sh4/dmac.h
+@@ -8,6 +8,7 @@
+ #include <cstdint>
+ #include <functional>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ 
+ namespace dream::sh4 {
+@@ -45,6 +46,8 @@ public:
+     std::function<void(unsigned ch)> on_transfer_end;
+     std::uint64_t manual_transfers = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     void manual_dma(unsigned ch);
+     struct Channel {
+diff --git a/engine/runtime/include/dream/runtime/sh4/intc.h b/engine/runtime/include/dream/runtime/sh4/intc.h
+index ee1e4e7..5644fc1 100644
+--- a/engine/runtime/include/dream/runtime/sh4/intc.h
++++ b/engine/runtime/include/dream/runtime/sh4/intc.h
+@@ -7,6 +7,7 @@
+ #include <cstdint>
+ #include <optional>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sh4/ctx.h"
+ 
+@@ -56,6 +57,8 @@ public:
+     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
+     std::uint16_t ipra = 0, iprb = 0, iprc = 0, icr = 0;
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     std::uint32_t pending_ = 0;
+ };
+diff --git a/engine/runtime/include/dream/runtime/sh4/tmu.h b/engine/runtime/include/dream/runtime/sh4/tmu.h
+index 99fe16e..314c566 100644
+--- a/engine/runtime/include/dream/runtime/sh4/tmu.h
++++ b/engine/runtime/include/dream/runtime/sh4/tmu.h
+@@ -6,6 +6,7 @@
+ 
+ #include <cstdint>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/sched/scheduler.h"
+ #include "dream/runtime/sh4/intc.h"
+@@ -28,6 +29,8 @@ public:
+     std::uint32_t tcor(unsigned ch) const noexcept { return tcor_[ch]; }
+     std::uint8_t tstr() const noexcept { return tstr_; }
+ 
++    void state(StateIo& io);  // dream/runtime/state.h
++
+ private:
+     static constexpr std::uint16_t kUnf = 0x100, kUnie = 0x20;
+     std::int64_t counter(unsigned ch) const noexcept;
+diff --git a/engine/runtime/include/dream/runtime/state.h b/engine/runtime/include/dream/runtime/state.h
+new file mode 100644
+index 0000000..1f3f9fb
+--- /dev/null
++++ b/engine/runtime/include/dream/runtime/state.h
+@@ -0,0 +1,159 @@
++// The console's state, saved and put back (dreamcomp): what lets a title go on where the player left it.
++// Every device has a `state(StateIo&)` that names its fields once; the same code writes and reads them.
++// A state is only taken at a rest point (System::on_rest): the guest waits for the next frame, no exception
++// handler and no host function is on the stack, so the guest's registers and memory say everything and
++// sh4::run_guest can enter there again. Structures go in as they lie in memory; shape() tells builds apart that
++// would lay them out differently, and the file's `key`, which contains it, refuses the other one's states.
++#pragma once
++
++#include <condition_variable>
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <mutex>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <type_traits>
++#include <vector>
++
++namespace dream {
++
++class StateIo {
++public:
++    // Saving appends to `data`; loading reads it from the start. Loading past the end or into a differently
++    // shaped section throws std::runtime_error.
++    StateIo(std::vector<std::uint8_t>& data, bool saving) : data_(data), saving_(saving) {}
++    bool saving() const noexcept { return saving_; }
++    bool at_end() const noexcept { return at_ == data_.size(); }
++
++    void bytes(void* p, std::size_t n) {
++        if (saving_) {
++            const auto* b = static_cast<const std::uint8_t*>(p);
++            data_.insert(data_.end(), b, b + n);
++            return;
++        }
++        if (n > data_.size() - at_)
++            throw std::runtime_error("the saved state ends too early");
++        std::memcpy(p, data_.data() + at_, n);
++        at_ += n;
++    }
++    // The sizes of all fixed fields so far, as one number. What `loose` runs is left out: lists of varying length.
++    std::uint64_t shape() const noexcept { return shape_; }
++    template <typename F>
++    void loose(F&& f) {
++        const std::uint64_t before = shape_;
++        f();
++        shape_ = before;
++    }
++    template <typename... T>
++    void operator()(T&... v) {
++        (one(v), ...);
++    }
++    // A mark between sections: a wrong one on loading means that writer and reader disagree.
++    void section(const char* name) {
++        std::uint32_t h = 2166136261u;
++        for (const char* c = name; *c; ++c) h = (h ^ static_cast<std::uint8_t>(*c)) * 16777619u;
++        std::uint32_t found = h;
++        one(found);
++        if (found != h)
++            throw std::runtime_error(std::string("the saved state does not match at ") + name);
++    }
++
++private:
++    template <typename T>
++    void one(T& v) {
++        static_assert(std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>);
++        bytes(&v, sizeof v);
++        shape_ = (shape_ ^ sizeof v) * 0x100000001B3ull;
++    }
++    template <typename T>
++    void one(std::vector<T>& v) {
++        static_assert(std::is_trivially_copyable_v<T>);
++        std::uint64_t n = v.size();
++        one(n);
++        if (!saving_) {
++            if (n > (data_.size() - at_) / sizeof(T))
++                throw std::runtime_error("the saved state ends too early");
++            v.resize(static_cast<std::size_t>(n));
++        }
++        if (n)
++            bytes(v.data(), v.size() * sizeof(T));
++    }
++    void one(std::string& s) {
++        std::vector<char> v(s.begin(), s.end());
++        one(v);
++        s.assign(v.begin(), v.end());
++    }
++
++    std::vector<std::uint8_t>& data_;
++    std::size_t at_ = 0;
++    std::uint64_t shape_ = 14695981039346656037ull;
++    const bool saving_;
++};
++
++// What the player saw, small, to tell one state from another.
++struct Picture {
++    static constexpr std::uint32_t kWidth = 320, kHeight = 200;
++    std::vector<std::uint32_t> pixels;  // kWidth * kHeight, red in the low byte; empty: none
++    // From a frame shown `aspect` wide: the middle of it, as much as fits this shape.
++    void take(const std::uint32_t* frame, std::uint32_t w, std::uint32_t h, float aspect);
++    bool save(const std::filesystem::path& file) const;  // as a PNG of its own, whole or not at all
++};
++
++// The file: a header with `key`, then the state in packed pieces with a checksum. Pieces that have not changed since
++// the last write() of the same StateFile are not packed again, which makes a save every few seconds cheap. Behind
++// the state may stand a picture (a PNG, its size, a mark), which readers of the state never look at.
++class StateFile {
++public:
++    // Writes beside the file and then renames, so an interrupted write leaves the old state whole.
++    bool write(const std::filesystem::path& file, const std::string& key, const std::vector<std::uint8_t>& data,
++               const Picture& picture = {});
++    // Empty when there is no usable state: missing, damaged, or of another build (`why` says which).
++    static std::vector<std::uint8_t> read(const std::filesystem::path& file, const std::string& key, std::string& why);
++    // Which build's states it belongs with; empty for no state file.
++    static std::string key(const std::filesystem::path& file);
++    // Where in the file its picture's PNG lies. False: it has none.
++    static bool picture(const std::filesystem::path& file, std::uint64_t& at, std::uint64_t& size);
++    std::uint64_t packed_pieces = 0;  // over all writes
++
++private:
++    std::vector<std::uint8_t> last_;
++    std::vector<std::vector<std::uint8_t>> pieces_;
++};
++
++// Keeps states in a folder: `continue.state`, written again and again, and a few older ones, `older-1.state` being the
++// youngest of them, and as many that the player asked for, `saved-1.state` and so on,
++// each in a place of its own. Packing and writing run on a thread of their own; the caller only fills a buffer.
++class StateKeeper {
++public:
++    static constexpr int kOlder = 5;
++    StateKeeper(std::filesystem::path dir, std::string key);
++    ~StateKeeper() { finish(); }
++    // What there is to go on from, youngest first.
++    static std::vector<std::filesystem::path> files(const std::filesystem::path& dir);
++
++    // An empty buffer to save into, null while the last state is still being written (unless `wait`).
++    std::vector<std::uint8_t>* begin(bool wait);
++    // The buffer is filled. `keep`: the state written until now becomes the youngest of the older ones first.
++    void commit(bool keep, Picture picture = {});
++    // Leaves a copy of the state written last in the player's place `slot` (1 to kOlder). From any thread.
++    bool keep_here(int slot);
++    void finish();  // everything is on disk afterwards
++    // Gives both buffers their room now, so that no save has to wait for new memory.
++    void warm(std::size_t size);
++
++private:
++    void run();
++    const std::filesystem::path dir_;
++    const std::string key_;
++    StateFile file_;
++    std::vector<std::uint8_t> filling_, writing_;
++    Picture picture_;
++    bool busy_ = false, keep_ = false, stop_ = false, failed_ = false;
++    std::mutex mutex_;
++    std::condition_variable wake_;
++    std::thread thread_;
++};
++
++}  // namespace dream
+diff --git a/engine/runtime/include/dream/runtime/system.h b/engine/runtime/include/dream/runtime/system.h
+index 9dcf55a..bae9642 100644
+--- a/engine/runtime/include/dream/runtime/system.h
++++ b/engine/runtime/include/dream/runtime/system.h
+@@ -8,11 +8,13 @@
+ 
+ #include <array>
+ #include <cstdint>
++#include <functional>
+ #include <stdexcept>
+ #include <string>
+ #include <utility>
+ #include <vector>
+ 
++#include "dream/runtime/state.h"
+ #include "dream/runtime/holly/intc.h"
+ #include "dream/runtime/mem/dc_memory.h"
+ #include "dream/runtime/pvr/spg.h"
+@@ -66,6 +68,14 @@ public:
+     sh4::Ctx ctx{};
+     gdrom::Disc* disc = nullptr;  // the inserted disc, for a port that reads files itself (dreamcomp)
+ 
++    // Rest points (dreamcomp): [rest_lo, rest_hi) is the loop in which the title waits for the next frame. on_rest runs
++    // when a poll finds the guest there, outside any exception. Only then may state() save: `pc` is where
++    // sh4::run_guest can go on, given to and by state().
++    std::uint32_t rest_lo = 0, rest_hi = 0;
++    std::function<void(std::uint32_t pc)> on_rest;
++    // This machine's own part: memory, clock, processor and the devices above.
++    void state(StateIo& io, std::uint32_t& pc);
++
+     // Diagnostics
+     std::uint64_t interrupts_delivered = 0, traps_taken = 0;
+     unsigned nesting = 0, max_nesting = 0;
+diff --git a/engine/runtime/src/aica/aica.cpp b/engine/runtime/src/aica/aica.cpp
+index 5d98f5d..39c938f 100644
+--- a/engine/runtime/src/aica/aica.cpp
++++ b/engine/runtime/src/aica/aica.cpp
+@@ -266,4 +266,11 @@ void Aica::sample_tick() {
+     update_sh4_interrupts();
+ }
+ 
++void Aica::state(StateIo& io) {
++    io.section("aica");
++    io(regs_, timer_step_, timer_left_, last_left, last_right);
++    arm.state(io);
++    mixer.state(io);
++}
++
+ }  // namespace dream::aica
+diff --git a/engine/runtime/src/aica/arm7.cpp b/engine/runtime/src/aica/arm7.cpp
+index 1f7fef5..7f23879 100644
+--- a/engine/runtime/src/aica/arm7.cpp
++++ b/engine/runtime/src/aica/arm7.cpp
+@@ -387,4 +387,10 @@ void Arm7::step() {
+ #pragma GCC diagnostic pop
+ #endif
+ 
++void Arm7::state(StateIo& io) {
++    io.section("arm7");
++    io(r_, n_flag_, z_flag_, c_flag_, v_flag_, irq_enable_, fiq_enable_, enabled_, mode_, ticks_, aica_interr_, e68k_out_, aica_reg_l_,
++       e68k_reg_l_, e68k_reg_m_);
++}
++
+ }  // namespace dream::aica
+diff --git a/engine/runtime/src/aica/mixer.cpp b/engine/runtime/src/aica/mixer.cpp
+index 0d18450..db4aca8 100644
+--- a/engine/runtime/src/aica/mixer.cpp
++++ b/engine/runtime/src/aica/mixer.cpp
+@@ -1237,4 +1237,32 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
+     right = static_cast<std::int16_t>(mixr);
+ }
+ 
++void Mixer::state(StateIo& io) {
++    io.section("mixer");
++    io(dsp_, fx_low_, fx_level_);
++    for (int i = 0; i < 64; ++i) {
++        // Pointers go in as numbers, or come from the registers again (loaded before).
++        Channel& c = chans_[i];
++        std::int64_t out = c.VolMix.DSPOut ? c.VolMix.DSPOut - dsp_.MIXS : -1;
++        std::int64_t scale = (c.lfo.plfo_scale - kPlfoScales[0]) / static_cast<std::int64_t>(std::size(kPlfoScales[0]));
++        Channel copy = c;
++        copy.mixer = nullptr;
++        copy.ccd = nullptr;
++        copy.VolMix.DSPOut = nullptr;
++        copy.lfo.plfo_scale = nullptr;
++        copy.step_stream = copy.step_stream_initial = nullptr;
++        io(copy, out, scale);
++        if (io.saving())
++            continue;
++        if (out < -1 || out >= 16 || scale < 0 || scale >= static_cast<std::int64_t>(std::size(kPlfoScales)))
++            throw std::runtime_error("the saved state does not match at a sound channel");
++        copy.mixer = c.mixer;
++        copy.ccd = c.ccd;
++        copy.VolMix.DSPOut = out < 0 ? nullptr : dsp_.MIXS + out;
++        copy.lfo.plfo_scale = kPlfoScales[scale];
++        c = copy;
++        c.update_stream_step();
++    }
++}
++
+ }  // namespace dream::aica
+diff --git a/engine/runtime/src/gdrom/cdda.cpp b/engine/runtime/src/gdrom/cdda.cpp
+index f78602d..5d6bfa1 100644
+--- a/engine/runtime/src/gdrom/cdda.cpp
++++ b/engine/runtime/src/gdrom/cdda.cpp
+@@ -211,4 +211,23 @@ unsigned CdAudio::subcode(unsigned format, std::uint8_t out[100]) const {
+     return 14;
+ }
+ 
++// The replacement file goes by what the player has set now; the disc's sectors are read again.
++void CdAudio::state(StateIo& io) {
++    io.section("cdda");
++    bool file = file_ != nullptr;
++    std::uint64_t at = file ? file_->position() : 0;
++    io(status_, start_, end_, lba_, frame_, repeat_, chosen_on_, file, at);
++    if (io.saving())
++        return;
++    current_ = nullptr;
++    buffer_count_ = 0;
++    file_.reset();
++    const bool was_on = chosen_on_;
++    if (status_ == Status::None || !file || !was_on || !replacements_on())
++        return;  // sample() starts the track afresh if the player has changed the source
++    choose_source();
++    if (file_ && !file_->seek(at))
++        file_.reset();
++}
++
+ }  // namespace dream::gdrom
+diff --git a/engine/runtime/src/gdrom/track_file.cpp b/engine/runtime/src/gdrom/track_file.cpp
+index d105fb9..b151da8 100644
+--- a/engine/runtime/src/gdrom/track_file.cpp
++++ b/engine/runtime/src/gdrom/track_file.cpp
+@@ -105,6 +105,10 @@ bool TrackFile::seek(std::uint64_t sample) {
+     return drflac_seek_to_pcm_frame(p_->flac, sample) == DRFLAC_TRUE;
+ }
+ 
++std::uint64_t TrackFile::position() const {
++    return p_->flac->currentPCMFrame - (p_->count - p_->at);
++}
++
+ bool TrackFile::rewind() {
+     p_->at = p_->count = 0;
+     return drflac_seek_to_pcm_frame(p_->flac, p_->loop) == DRFLAC_TRUE;
+diff --git a/engine/runtime/src/hle/bios.cpp b/engine/runtime/src/hle/bios.cpp
+index 0f53a09..bdba86c 100644
+--- a/engine/runtime/src/hle/bios.cpp
++++ b/engine/runtime/src/hle/bios.cpp
+@@ -646,4 +646,10 @@ void Bios::sys_misc(sh4::Ctx& c, ::dream::Memory&) {
+     }
+ }
+ 
++void Bios::state(StateIo& io) {
++    io.section("gdrom");
++    io(gd_);
++    cd_audio.state(io);
++}
++
+ }  // namespace dream::hle
+diff --git a/engine/runtime/src/holly/g2dma.cpp b/engine/runtime/src/holly/g2dma.cpp
+index 9c446c4..7ab8538 100644
+--- a/engine/runtime/src/holly/g2dma.cpp
++++ b/engine/runtime/src/holly/g2dma.cpp
+@@ -97,4 +97,9 @@ void G2Dma::finish(unsigned ch) {
+     holly_.raise(kDoneIrq[ch]);
+ }
+ 
++void G2Dma::state(StateIo& io) {
++    io.section("g2dma");
++    io(regs_);
++}
++
+ }  // namespace dream::holly
+diff --git a/engine/runtime/src/holly/intc.cpp b/engine/runtime/src/holly/intc.cpp
+index 7ea3f33..2e90691 100644
+--- a/engine/runtime/src/holly/intc.cpp
++++ b/engine/runtime/src/holly/intc.cpp
+@@ -130,4 +130,9 @@ void Intc::write(std::uint32_t addr, std::uint32_t v, unsigned) {
+     recompute();
+ }
+ 
++void Intc::state(StateIo& io) {
++    io.section("holly");
++    io(istnrm, istext, isterr, iml2nrm, iml2ext, iml2err, iml4nrm, iml4ext, iml4err, iml6nrm, iml6ext, iml6err);
++}
++
+ }  // namespace dream::holly
+diff --git a/engine/runtime/src/holly/sysblock.cpp b/engine/runtime/src/holly/sysblock.cpp
+index 3b884c1..84d24b7 100644
+--- a/engine/runtime/src/holly/sysblock.cpp
++++ b/engine/runtime/src/holly/sysblock.cpp
+@@ -134,4 +134,9 @@ void SysBlock::ch2_dma() {
+     holly_.raise(Irq::Ch2Dma);
+ }
+ 
++void SysBlock::state(StateIo& io) {
++    io.section("sysblock");
++    io(regs_);
++}
++
+ }  // namespace dream::holly
+diff --git a/engine/runtime/src/maple/maple.cpp b/engine/runtime/src/maple/maple.cpp
+index 117a43a..0490bc1 100644
+--- a/engine/runtime/src/maple/maple.cpp
++++ b/engine/runtime/src/maple/maple.cpp
+@@ -567,4 +567,16 @@ void Bus::write(std::uint32_t addr, std::uint32_t v, unsigned) {
+     }
+ }
+ 
++void Bus::state(StateIo& io) {
++    io.section("maple");
++    io(mdstar, mdtsel, mden, mdst, msys, mshtcl, mdapro, mmsel, trigger_pending_reset_);
++    std::uint32_t n = static_cast<std::uint32_t>(out_.size());
++    io(n);
++    if (!io.saving())
++        out_.assign(n, {});
++    io.loose([&] {
++        for (Pending& p : out_) io(p.addr, p.words);
++    });
++}
++
+ }  // namespace dream::maple
+diff --git a/engine/runtime/src/mem/dc_memory.cpp b/engine/runtime/src/mem/dc_memory.cpp
+index f52f144..11cc01b 100644
+--- a/engine/runtime/src/mem/dc_memory.cpp
++++ b/engine/runtime/src/mem/dc_memory.cpp
+@@ -376,4 +376,18 @@ void DcMemory::sq_flush(std::uint32_t a) {
+     }
+ }
+ 
++void DcMemory::state(StateIo& io) {
++    io.section("memory");
++    io.bytes(ram_.get(), kRamSize);
++    io.bytes(vram_.get(), kVramSize);
++    io.bytes(aram_.get(), kAramSize);
++    io.bytes(flash_.get(), kFlashSize);
++    io.bytes(ocram_.get(), kOcramSize);
++    io(expansion, sq_, qacr_, ccn_, tra, expevt, intevt, write_hash, writes_hashed);
++    if (!io.saving()) {  // whoever keeps textures reads them again
++        vram_dirty_.fill(~std::uint64_t{0});
++        vram_any_dirty_ = true;
++    }
++}
++
+ }  // namespace dream::mem
+diff --git a/engine/runtime/src/pvr/core.cpp b/engine/runtime/src/pvr/core.cpp
+index 5e60c06..27b7f96 100644
+--- a/engine/runtime/src/pvr/core.cpp
++++ b/engine/runtime/src/pvr/core.cpp
+@@ -393,4 +393,10 @@ void Core::write(std::uint32_t addr, std::uint32_t value, unsigned size) {
+     }
+ }
+ 
++void Core::state(StateIo& io) {
++    io.section("pvr");
++    ta.state(io);
++    io(yuv_mb_, yuv_fill_, yuv_index_, regs_, fifo_buf_, fifo_fill_, seen_ta_data_);
++}
++
+ }  // namespace dream::pvr
+diff --git a/engine/runtime/src/pvr/spg.cpp b/engine/runtime/src/pvr/spg.cpp
+index e9b838e..9615b8b 100644
+--- a/engine/runtime/src/pvr/spg.cpp
++++ b/engine/runtime/src/pvr/spg.cpp
+@@ -130,4 +130,10 @@ void Spg::write(std::uint32_t addr, std::uint32_t v, unsigned) {
+     }
+ }
+ 
++void Spg::state(StateIo& io) {
++    io.section("spg");
++    io(spg_hblank_int, spg_vblank_int, spg_control, spg_hblank, spg_load, spg_vblank, spg_width, vclk_full_, line_cycles_, scanline_,
++       vsync_, fieldnum_, frames_);
++}
++
+ }  // namespace dream::pvr
+diff --git a/engine/runtime/src/sched/scheduler.cpp b/engine/runtime/src/sched/scheduler.cpp
+index b91c33f..00fcff0 100644
+--- a/engine/runtime/src/sched/scheduler.cpp
++++ b/engine/runtime/src/sched/scheduler.cpp
+@@ -69,4 +69,34 @@ void Scheduler::advance_to(std::uint64_t target) {
+         now_ = target;
+ }
+ 
++// Events are matched by name (the n-th of a name with the n-th): a run may have some of its own, such as a sampler.
++// Those keep their distance from now.
++void Scheduler::state(StateIo& io) {
++    io.section("scheduler");
++    const std::uint64_t before = now_;
++    std::uint32_t count = static_cast<std::uint32_t>(events_.size());
++    io(now_, count);
++    if (io.saving()) {
++        io.loose([&] {
++            for (std::size_t i = 0; i < events_.size(); ++i) io(events_[i].name, deadlines_[i]);
++        });
++        return;
++    }
++    for (std::uint64_t& d : deadlines_)
++        if (d != kNever)
++            d = now_ + (d > before ? d - before : 0);
++    std::vector<bool> taken(events_.size());
++    for (std::uint32_t k = 0; k < count; ++k) {
++        std::string name;
++        std::uint64_t deadline = 0;
++        io.loose([&] { io(name, deadline); });
++        for (std::size_t i = 0; i < events_.size(); ++i)
++            if (!taken[i] && events_[i].name == name) {
++                taken[i] = true;
++                deadlines_[i] = deadline;
++                break;
++            }
++    }
++}
++
+ }  // namespace dream::sched
+diff --git a/engine/runtime/src/sh4/dmac.cpp b/engine/runtime/src/sh4/dmac.cpp
+index 8be48ae..b0a4ea9 100644
+--- a/engine/runtime/src/sh4/dmac.cpp
++++ b/engine/runtime/src/sh4/dmac.cpp
+@@ -99,4 +99,9 @@ void Dmac::complete(unsigned n) {
+         on_transfer_end(n & 3);
+ }
+ 
++void Dmac::state(StateIo& io) {
++    io.section("dmac");
++    io(ch_, dmaor_);
++}
++
+ }  // namespace dream::sh4
+diff --git a/engine/runtime/src/sh4/intc.cpp b/engine/runtime/src/sh4/intc.cpp
+index f8f948f..d1acef3 100644
+--- a/engine/runtime/src/sh4/intc.cpp
++++ b/engine/runtime/src/sh4/intc.cpp
+@@ -128,4 +128,9 @@ void Intc::write(std::uint32_t addr, std::uint32_t v, unsigned) {
+     }
+ }
+ 
++void Intc::state(StateIo& io) {
++    io.section("intc");
++    io(ipra, iprb, iprc, icr, pending_);
++}
++
+ }  // namespace dream::sh4
+diff --git a/engine/runtime/src/sh4/tmu.cpp b/engine/runtime/src/sh4/tmu.cpp
+index f8cb610..bd43965 100644
+--- a/engine/runtime/src/sh4/tmu.cpp
++++ b/engine/runtime/src/sh4/tmu.cpp
+@@ -169,4 +169,9 @@ void Tmu::write(std::uint32_t addr, std::uint32_t v, unsigned) {
+     }
+ }
+ 
++void Tmu::state(StateIo& io) {
++    io.section("tmu");
++    io(tcor_, tcr_mode_, tcr_, tstr_, tocr_, shift_, running_, base_);
++}
++
+ }  // namespace dream::sh4
+diff --git a/engine/runtime/src/state.cpp b/engine/runtime/src/state.cpp
+new file mode 100644
+index 0000000..07c11fe
+--- /dev/null
++++ b/engine/runtime/src/state.cpp
+@@ -0,0 +1,312 @@
++#include "dream/runtime/state.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <fstream>
++
++#include "miniz.h"
++
++namespace dream {
++namespace {
++
++constexpr char kMagic[8] = {'D', 'C', 'S', 'T', 'A', 'T', 'E', '1'};
++constexpr std::size_t kPiece = 64 * 1024;
++constexpr std::uint64_t kMost = 256u << 20;  // far above any state; a damaged size must not ask for more
++
++template <typename T>
++void put(std::ostream& out, T v) {
++    out.write(reinterpret_cast<const char*>(&v), sizeof v);
++}
++template <typename T>
++bool get(std::istream& in, T& v) {
++    return static_cast<bool>(in.read(reinterpret_cast<char*>(&v), sizeof v));
++}
++std::uint32_t crc(const std::vector<std::uint8_t>& d) {
++    return static_cast<std::uint32_t>(mz_crc32(MZ_CRC32_INIT, d.data(), d.size()));
++}
++
++constexpr char kPictureMark[8] = {'D', 'C', 'P', 'I', 'C', 'T', 'R', '1'};
++
++// The PNG's size, 0: nothing to write.
++std::size_t put_png(std::ostream& out, const Picture& p) {
++    if (p.pixels.size() != std::size_t{Picture::kWidth} * Picture::kHeight)
++        return 0;
++    std::size_t size = 0;
++    void* png = tdefl_write_image_to_png_file_in_memory_ex(p.pixels.data(), Picture::kWidth, Picture::kHeight, 4, &size, 6,
++                                                           MZ_FALSE);
++    if (!png)
++        return 0;
++    out.write(static_cast<const char*>(png), static_cast<std::streamsize>(size));
++    mz_free(png);
++    return size;
++}
++
++void put_picture(std::ostream& out, const Picture& p) {
++    if (const std::size_t size = put_png(out, p)) {
++        put(out, static_cast<std::uint32_t>(size));
++        out.write(kPictureMark, sizeof kPictureMark);
++    }
++}
++
++// What `write` puts out, beside the file and then under its name.
++template <typename Write>
++bool write_whole(const std::filesystem::path& file, Write write) {
++    std::error_code ec;
++    auto beside = file;
++    beside += ".new";
++    {
++        std::ofstream out(beside, std::ios::binary | std::ios::trunc);
++        const bool ok = write(out);
++        out.close();
++        if (!ok || !out) {
++            std::filesystem::remove(beside, ec);
++            return false;
++        }
++    }
++    std::filesystem::rename(beside, file, ec);
++    if (ec)
++        std::filesystem::remove(beside, ec);
++    return !ec;
++}
++
++}  // namespace
++
++bool Picture::save(const std::filesystem::path& file) const {
++    return write_whole(file, [&](std::ostream& out) { return put_png(out, *this) != 0; });
++}
++
++void Picture::take(const std::uint32_t* frame, std::uint32_t w, std::uint32_t h, float aspect) {
++    pixels.clear();
++    if (!frame || !w || !h || !(aspect > 0.0f))
++        return;
++    constexpr float shape = static_cast<float>(kWidth) / kHeight;
++    const float part_x = std::min(1.0f, shape / aspect), part_y = std::min(1.0f, aspect / shape);
++    const float x0 = static_cast<float>(w) * (1.0f - part_x) / 2, y0 = static_cast<float>(h) * (1.0f - part_y) / 2;
++    const float sx = static_cast<float>(w) * part_x / kWidth, sy = static_cast<float>(h) * part_y / kHeight;
++    // The mean of a few points in each cell is enough at this size and touches little of a large frame.
++    constexpr std::uint32_t kPoints = 3;
++    pixels.resize(std::size_t{kWidth} * kHeight);
++    std::vector<std::uint32_t> at(std::size_t{kWidth} * kPoints);
++    for (std::uint32_t i = 0; i < at.size(); ++i)
++        at[i] = std::min(w - 1, static_cast<std::uint32_t>(x0 + sx * (static_cast<float>(i) + 0.5f) / kPoints));
++    for (std::uint32_t y = 0; y < kHeight; ++y) {
++        const std::uint32_t* rows[kPoints];
++        for (std::uint32_t j = 0; j < kPoints; ++j)
++            rows[j] = frame + std::size_t{w} * std::min(h - 1, static_cast<std::uint32_t>(
++                                                       y0 + sy * (static_cast<float>(y) + (static_cast<float>(j) + 0.5f) / kPoints)));
++        for (std::uint32_t x = 0; x < kWidth; ++x) {
++            std::uint32_t r = 0, g = 0, b = 0;
++            for (const std::uint32_t* row : rows)
++                for (std::uint32_t i = 0; i < kPoints; ++i) {
++                    const std::uint32_t p = row[at[x * kPoints + i]];
++                    r += p & 0xFF, g += p >> 8 & 0xFF, b += p >> 16 & 0xFF;
++                }
++            constexpr std::uint32_t n = kPoints * kPoints;
++            pixels[std::size_t{y} * kWidth + x] = r / n | g / n << 8 | b / n << 16 | 0xFF000000u;
++        }
++    }
++}
++
++bool StateFile::picture(const std::filesystem::path& file, std::uint64_t& at, std::uint64_t& size) {
++    std::ifstream in(file, std::ios::binary | std::ios::ate);
++    const std::streamoff end = in ? static_cast<std::streamoff>(in.tellg()) : 0;
++    constexpr std::streamoff tail = sizeof(std::uint32_t) + sizeof kPictureMark;
++    std::uint32_t n = 0;
++    char mark[sizeof kPictureMark] = {};
++    if (end <= tail || !in.seekg(end - tail) || !get(in, n) || !in.read(mark, sizeof mark) ||
++        std::memcmp(mark, kPictureMark, sizeof mark) != 0 || n == 0 || n > static_cast<std::uint64_t>(end - tail))
++        return false;
++    at = static_cast<std::uint64_t>(end - tail) - n;
++    size = n;
++    return true;
++}
++
++std::string StateFile::key(const std::filesystem::path& file) {
++    std::ifstream in(file, std::ios::binary);
++    char magic[sizeof kMagic] = {};
++    std::uint32_t length = 0;
++    if (!in.read(magic, sizeof magic) || std::memcmp(magic, kMagic, sizeof magic) != 0 || !get(in, length) || length > 4096)
++        return {};
++    std::string found(length, '\0');
++    return in.read(found.data(), length) ? found : std::string();
++}
++
++bool StateFile::write(const std::filesystem::path& file, const std::string& key, const std::vector<std::uint8_t>& data,
++                      const Picture& picture) {
++    const std::size_t count = (data.size() + kPiece - 1) / kPiece;
++    if (last_.size() != data.size())
++        pieces_.clear();
++    pieces_.resize(count);
++    for (std::size_t i = 0; i < count; ++i) {
++        const std::size_t at = i * kPiece, n = std::min(kPiece, data.size() - at);
++        if (!pieces_[i].empty() && std::memcmp(last_.data() + at, data.data() + at, n) == 0)
++            continue;
++        mz_ulong size = mz_compressBound(static_cast<mz_ulong>(n));
++        pieces_[i].resize(size);
++        if (mz_compress2(pieces_[i].data(), &size, data.data() + at, static_cast<mz_ulong>(n), 1) != MZ_OK) {
++            pieces_.clear();
++            return false;
++        }
++        pieces_[i].resize(size);
++        ++packed_pieces;
++    }
++    last_ = data;
++
++    return write_whole(file, [&](std::ostream& out) {
++        out.write(kMagic, sizeof kMagic);
++        put(out, static_cast<std::uint32_t>(key.size()));
++        out.write(key.data(), static_cast<std::streamsize>(key.size()));
++        put(out, static_cast<std::uint64_t>(data.size()));
++        put(out, crc(data));
++        for (const auto& p : pieces_) {
++            put(out, static_cast<std::uint32_t>(p.size()));
++            out.write(reinterpret_cast<const char*>(p.data()), static_cast<std::streamsize>(p.size()));
++        }
++        put_picture(out, picture);
++        return true;
++    });
++}
++
++std::vector<std::uint8_t> StateFile::read(const std::filesystem::path& file, const std::string& key, std::string& why) {
++    std::ifstream in(file, std::ios::binary);
++    if (!in) {
++        why = "there is none";
++        return {};
++    }
++    why = "the file is damaged";
++    char magic[sizeof kMagic] = {};
++    std::uint32_t length = 0, sum = 0;
++    std::uint64_t size = 0;
++    if (!in.read(magic, sizeof magic) || std::memcmp(magic, kMagic, sizeof magic) != 0 || !get(in, length) || length > 4096)
++        return {};
++    std::string found(length, '\0');
++    if (!in.read(found.data(), length))
++        return {};
++    if (found != key) {
++        why = "it is from another version";
++        return {};
++    }
++    if (!get(in, size) || !get(in, sum) || size > kMost)
++        return {};
++    std::vector<std::uint8_t> data(static_cast<std::size_t>(size)), piece;
++    for (std::size_t at = 0; at < data.size(); at += kPiece) {
++        std::uint32_t packed = 0;
++        const std::size_t want = std::min(kPiece, data.size() - at);
++        if (!get(in, packed) || packed > mz_compressBound(kPiece))
++            return {};
++        piece.resize(packed);
++        mz_ulong n = static_cast<mz_ulong>(want);
++        if (!in.read(reinterpret_cast<char*>(piece.data()), packed) ||
++            mz_uncompress(data.data() + at, &n, piece.data(), packed) != MZ_OK || n != want)
++            return {};
++    }
++    if (crc(data) != sum)
++        return {};
++    why.clear();
++    return data;
++}
++
++namespace {
++std::filesystem::path numbered(const std::filesystem::path& dir, const char* name, int n) {
++    return dir / (name + ("-" + std::to_string(n)) + ".state");
++}
++// Makes room for a new number 1: the others move up to the first gap; without one the last goes.
++void move_up(const std::filesystem::path& dir, const char* name) {
++    std::error_code ec;
++    int free = 1;
++    while (free < StateKeeper::kOlder && std::filesystem::exists(numbered(dir, name, free), ec)) ++free;
++    for (int i = free; i > 1; --i) std::filesystem::rename(numbered(dir, name, i - 1), numbered(dir, name, i), ec);
++}
++}  // namespace
++
++StateKeeper::StateKeeper(std::filesystem::path dir, std::string key) : dir_(std::move(dir)), key_(std::move(key)) {
++    std::error_code ec;
++    std::filesystem::create_directories(dir_, ec);
++    thread_ = std::thread([this] { run(); });
++}
++
++std::vector<std::filesystem::path> StateKeeper::files(const std::filesystem::path& dir) {
++    std::vector<std::filesystem::path> found;
++    std::error_code ec;
++    for (int i = 0; i <= kOlder; ++i) {
++        const auto f = i ? numbered(dir, "older", i) : dir / "continue.state";
++        if (std::filesystem::is_regular_file(f, ec))
++            found.push_back(f);
++    }
++    return found;
++}
++
++void StateKeeper::warm(std::size_t size) {
++    filling_.assign(size, 1);
++    writing_.assign(size, 1);
++}
++
++std::vector<std::uint8_t>* StateKeeper::begin(bool wait) {
++    std::unique_lock lock(mutex_);
++    if (busy_ && !wait)
++        return nullptr;
++    wake_.wait(lock, [&] { return !busy_; });
++    filling_.clear();
++    return &filling_;
++}
++
++void StateKeeper::commit(bool keep, Picture picture) {
++    {
++        std::lock_guard lock(mutex_);
++        filling_.swap(writing_);
++        picture_ = std::move(picture);
++        keep_ = keep;
++        busy_ = true;
++    }
++    wake_.notify_all();
++}
++
++bool StateKeeper::keep_here(int slot) {
++    if (slot < 1 || slot > kOlder)
++        return false;
++    std::unique_lock lock(mutex_);
++    wake_.wait(lock, [&] { return !busy_; });
++    std::error_code ec;
++    const auto copy = dir_ / "saved.new";
++    if (failed_ || !std::filesystem::copy_file(dir_ / "continue.state", copy, std::filesystem::copy_options::overwrite_existing, ec))
++        return false;
++    std::filesystem::last_write_time(copy, std::filesystem::file_time_type::clock::now(), ec);
++    std::filesystem::rename(copy, numbered(dir_, "saved", slot), ec);
++    return !ec;
++}
++
++void StateKeeper::finish() {
++    if (!thread_.joinable())
++        return;
++    {
++        std::lock_guard lock(mutex_);
++        stop_ = true;
++    }
++    wake_.notify_all();
++    thread_.join();
++}
++
++void StateKeeper::run() {
++    std::unique_lock lock(mutex_);
++    for (;;) {
++        wake_.wait(lock, [&] { return busy_ || stop_; });
++        if (!busy_)
++            return;
++        lock.unlock();
++        const auto now = dir_ / "continue.state";
++        std::error_code ec;
++        if (keep_ && std::filesystem::exists(now, ec)) {
++            move_up(dir_, "older");
++            std::filesystem::rename(now, numbered(dir_, "older", 1), ec);
++        }
++        const bool ok = file_.write(now, key_, writing_, picture_);
++        if (!ok && !failed_)
++            std::fprintf(stderr, "cannot save the game's state in %s\n", dir_.string().c_str());
++        failed_ = !ok;
++        lock.lock();
++        busy_ = false;
++        wake_.notify_all();
++    }
++}
++
++}  // namespace dream
+diff --git a/engine/runtime/src/system.cpp b/engine/runtime/src/system.cpp
+index b9813e7..d8d6c18 100644
+--- a/engine/runtime/src/system.cpp
++++ b/engine/runtime/src/system.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ 
++#include "dream/runtime/fenv.h"
+ #include "dream/runtime/hle/bios.h"
+ #include "dream/runtime/sh4/ops.h"
+ #ifdef DREAM_DEV_INTERPRETER
+@@ -122,8 +123,24 @@ unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
+ void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
+     if (c.cycles > sched.now())
+         sched.advance_to(c.cycles);  // devices raise their interrupts here
++    const std::uint32_t pc = c.pc;
+     deliver_pending(c, m);
+     arm_next_poll(c);
++    if (pc >= rest_lo && pc < rest_hi && nesting == 0 && !advancing_for_device && on_rest)
++        on_rest(pc);
++}
++
++void System::state(StateIo& io, std::uint32_t& pc) {
++    io.section("system");
++    io(ctx, pc);
++    memory.state(io);
++    sched.state(io);
++    intc.state(io);
++    tmu.state(io);
++    holly.state(io);
++    spg.state(io);
++    if (!io.saving())  // the rounding mode belongs to the host's processor
++        fenv::apply(fenv::from_fpscr(ctx.fpscr));
+ }
+ 
+ void System::on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
+diff --git a/engine/runtime/tests/CMakeLists.txt b/engine/runtime/tests/CMakeLists.txt
+index 33dbd76..33ced74 100644
+--- a/engine/runtime/tests/CMakeLists.txt
++++ b/engine/runtime/tests/CMakeLists.txt
+@@ -17,6 +17,7 @@ add_executable(dream_runtime_tests
+   test_sysblock.cpp
+   test_rtc.cpp
+   test_overlay.cpp
++  test_state.cpp
+ )
+ target_include_directories(dream_runtime_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+ target_link_libraries(dream_runtime_tests PRIVATE dream::runtime)
+diff --git a/engine/runtime/tests/test_state.cpp b/engine/runtime/tests/test_state.cpp
+new file mode 100644
+index 0000000..f5d4762
+--- /dev/null
++++ b/engine/runtime/tests/test_state.cpp
+@@ -0,0 +1,204 @@
++// Saved states: fields come back as they were, damaged and foreign files are refused, a changed state packs only what
++// changed, the keeper moves older states up, and a machine with sound goes on sample for sample.
++#include <filesystem>
++#include <fstream>
++
++#include "dream/runtime/aica/aica.h"
++#include "dream/runtime/state.h"
++#include "dream/runtime/system.h"
++
++#include "doctest.h"
++
++namespace {
++
++namespace fs = std::filesystem;
++
++struct Folder {
++    fs::path path = fs::temp_directory_path() / ("dream-state-" + std::to_string(reinterpret_cast<std::uintptr_t>(this)));
++    Folder() { fs::create_directories(path); }
++    ~Folder() {
++        std::error_code ec;
++        fs::remove_all(path, ec);
++    }
++};
++
++struct Machine {
++    dream::System sys;
++    dream::aica::Aica aica{sys.sched, sys.holly, sys.memory};
++    void state(dream::StateIo& io) {
++        std::uint32_t pc = 0;
++        sys.state(io, pc);
++        aica.state(io);
++    }
++    void w(std::uint32_t off, std::uint32_t v) { aica.write(dream::aica::Aica::kRegBase + off, v, 2); }
++};
++
++std::vector<std::uint8_t> state_with(std::uint8_t v) {
++    std::vector<std::uint8_t> d(300000);
++    for (std::size_t i = 0; i < d.size(); ++i) d[i] = static_cast<std::uint8_t>(i * 7 + (i > 250000 ? v : 0));
++    return d;
++}
++
++}  // namespace
++
++TEST_CASE("state: fields come back, and another shape is noticed") {
++    std::vector<std::uint8_t> data;
++    std::uint32_t a = 5;
++    std::vector<float> list{1.5f, 2.5f};
++    std::string text = "rtc";
++    dream::StateIo out(data, true);
++    out.section("one");
++    out(a, list, text);
++    a = 0, list.clear(), text.clear();
++    dream::StateIo in(data, false);
++    in.section("one");
++    in(a, list, text);
++    CHECK(a == 5);
++    CHECK(list == std::vector<float>{1.5f, 2.5f});
++    CHECK(text == "rtc");
++    CHECK(in.at_end());
++    CHECK_THROWS(in(a));
++    dream::StateIo other(data, false);
++    CHECK_THROWS(other.section("two"));
++
++    std::vector<std::uint8_t> d1, d2;
++    std::uint64_t wide = 0;
++    dream::StateIo s1(d1, true), s2(d2, true);
++    s1(a, list);
++    list.push_back(1.0f);
++    s2(a, list);
++    CHECK(s1.shape() == s2.shape());  // the length of a list is no part of it
++    s2(wide);
++    CHECK(s1.shape() != s2.shape());
++}
++
++TEST_CASE("state: a file is read back whole or not at all") {
++    Folder dir;
++    const fs::path f = dir.path / "a.state";
++    std::string why;
++    CHECK(dream::StateFile::read(f, "k", why).empty());
++    dream::StateFile file;
++    REQUIRE(file.write(f, "k", state_with(0)));
++    CHECK(file.packed_pieces == 5);
++    REQUIRE(file.write(f, "k", state_with(1)));
++    CHECK(file.packed_pieces == 7);  // the two pieces behind byte 250000
++    CHECK(dream::StateFile::read(f, "k", why) == state_with(1));
++    CHECK(dream::StateFile::read(f, "other", why).empty());
++    CHECK(why == "it is from another version");
++    const auto size = fs::file_size(f);
++    {
++        std::fstream damage(f, std::ios::in | std::ios::out | std::ios::binary);
++        damage.seekp(static_cast<std::streamoff>(size / 2));
++        damage.put('\x55').put('\xAA').put('\x55');
++    }
++    CHECK(dream::StateFile::read(f, "k", why).empty());
++    REQUIRE(file.write(f, "k", state_with(1)));
++    fs::resize_file(f, size - 10);
++    CHECK(dream::StateFile::read(f, "k", why).empty());
++}
++
++TEST_CASE("state: the keeper keeps older states and the player's own") {
++    Folder dir;
++    const auto first = [&](const char* name) {
++        std::string why;
++        const auto d = dream::StateFile::read(dir.path / name, "k", why);
++        return d.empty() ? -1 : static_cast<int>(d[0]);
++    };
++    {
++        dream::StateKeeper keeper(dir.path, "k");
++        CHECK_FALSE(keeper.keep_here(1));  // nothing yet
++        for (std::uint8_t n = 1; n <= 9; ++n) {
++            keeper.begin(true)->assign(1000, n);
++            keeper.commit(n != 9);
++            if (n == 3)
++                CHECK(keeper.keep_here(1));
++            if (n == 5)
++                CHECK(keeper.keep_here(4));
++            CHECK_FALSE(keeper.keep_here(6));
++        }
++    }
++    CHECK(first("continue.state") == 9);  // over 8
++    CHECK(first("older-1.state") == 7);
++    CHECK(first("older-5.state") == 3);
++    CHECK(first("saved-1.state") == 3);
++    CHECK(first("saved-4.state") == 5);
++    CHECK(first("saved-2.state") == -1);
++    CHECK(dream::StateKeeper::files(dir.path).size() == 6);
++
++    // One of them deleted: the next one kept fills the gap, and nothing older goes.
++    fs::remove(dir.path / "older-3.state");
++    {
++        dream::StateKeeper keeper(dir.path, "k");
++        keeper.begin(true)->assign(1000, 10);
++        keeper.commit(true);
++    }
++    CHECK(first("older-1.state") == 9);
++    CHECK(first("older-3.state") == 6);
++    CHECK(first("older-4.state") == 4);
++    CHECK(first("older-5.state") == 3);
++}
++
++TEST_CASE("state: a picture goes with the file and leaves the state alone") {
++    Folder dir;
++    const fs::path f = dir.path / "p.state";
++    std::vector<std::uint32_t> frame(640 * 480);
++    for (std::size_t i = 0; i < frame.size(); ++i) frame[i] = i % 640 < 320 ? 0x000000FFu : 0x00FF0000u;
++    dream::Picture p;
++    p.take(frame.data(), 640, 480, 4.0f / 3.0f);
++    REQUIRE(p.pixels.size() == 320 * 200);
++    CHECK(p.pixels[0] == 0xFF0000FFu);
++    CHECK(p.pixels[319] == 0xFFFF0000u);
++    dream::StateFile file;
++    std::string why;
++    std::uint64_t at = 0, size = 0;
++    REQUIRE(file.write(f, "k", state_with(0)));
++    CHECK_FALSE(dream::StateFile::picture(f, at, size));
++    const auto plain = fs::file_size(f);
++    REQUIRE(file.write(f, "k", state_with(0), p));
++    CHECK(dream::StateFile::read(f, "k", why) == state_with(0));
++    CHECK(dream::StateFile::key(f) == "k");
++    REQUIRE(dream::StateFile::picture(f, at, size));
++    CHECK(at == plain);
++    CHECK(at + size + 12 == fs::file_size(f));
++    std::ifstream in(f, std::ios::binary);
++    in.seekg(static_cast<std::streamoff>(at + 1));
++    char png[3];
++    in.read(png, 3);
++    CHECK(std::string(png, 3) == "PNG");
++    CHECK(dream::StateFile::key(dir.path / "none").empty());
++    CHECK_FALSE(dream::StateFile::picture(dir.path / "none", at, size));
++}
++
++TEST_CASE("state: a machine goes on sample for sample") {
++    Machine a;
++    for (std::uint32_t i = 0; i < 0x4000; ++i) a.sys.memory.aram()[i] = static_cast<std::uint8_t>(i * i >> 3);
++    a.w(0x04, 0x1000);
++    a.w(0x0C, 0x400);     // loop [0, 0x400)
++    a.w(0x10, 31);        // attack
++    a.w(0x14, 31);        // release
++    a.w(0x18, 0x0123);    // an odd pitch, so that the position has a fraction
++    a.w(0x24, 15u << 8);  // full level, centre
++    a.w(0x28, 1u << 5);   // no filter
++    a.w(0x2800, 15);
++    a.w(0x00, 1u << 9 | 1u << 14 | 1u << 15);  // looping, key on
++    a.sys.sched.advance_to(4'000'000);
++
++    std::vector<std::uint8_t> data;
++    dream::StateIo out(data, true);
++    a.state(out);
++    Machine b;
++    b.sys.sched.advance_to(123'456);
++    dream::StateIo in(data, false);
++    b.state(in);
++    CHECK(in.at_end());
++    CHECK(out.shape() == in.shape());
++    bool same = true, sound = false;
++    for (std::uint64_t t = 4'000'000; t < 8'000'000; t += 4535) {
++        a.sys.sched.advance_to(t);
++        b.sys.sched.advance_to(t);
++        same &= a.aica.last_left == b.aica.last_left && a.aica.last_right == b.aica.last_right;
++        sound |= a.aica.last_left != 0;
++    }
++    CHECK(same);
++    CHECK(sound);
++}
+diff --git a/frontend/dreamcomp.rcss b/frontend/dreamcomp.rcss
+index 7ae566a..1b98d32 100644
+--- a/frontend/dreamcomp.rcss
++++ b/frontend/dreamcomp.rcss
+@@ -77,6 +77,8 @@ body.ingame { background-color: transparent; }
+ 	color: #7d8aa3;
+ }
+ #lmenu { margin-top: 64dp; }
++#lmenu.six { margin-top: 28dp; }
++#lmenu.six .litem { height: 54dp; line-height: 54dp; }
+ .litem {
+ 	width: 100%;
+ 	height: 60dp;
+@@ -183,6 +185,8 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ }
+ .pclose:hover, .pclose:focus { background-color: rgba(79, 179, 255, 40); color: #ffffff; }
+ .pquit {
++	flex: 0 0 auto;
++	white-space: nowrap;
+ 	height: 38dp;
+ 	line-height: 34dp;
+ 	padding: 0 16dp;
+@@ -423,6 +427,7 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ 	font-size: 15dp;
+ 	color: #8fd0ff;
+ }
++#pending.above { position: absolute; right: 27dp; top: 80dp; margin: 0; }
+ 
+ /* ---- shared --------------------------------------------------------------------------------- */
+ .focusable {
+@@ -587,6 +592,75 @@ body.ingame #panel { background-color: rgba(8, 12, 22, 228); }
+ .button.warning:hover, .button.warning:focus { border-color: #fffe00; background-color: rgba(255, 254, 0, 60); color: #ffffff; }
+ .button.off { opacity: 0.4; cursor: arrow; }
+ 
++/* ---- save: cards ------------------------------------------------------------------------------ */
++.cards {
++	display: flex;
++	flex-direction: row;
++	padding: 2dp 22dp 2dp 22dp;
++}
++.card {
++	width: 18.2%;
++	max-width: 206dp;
++	margin: 0 7dp;
++	border: 2dp #263047;
++	border-radius: 9dp;
++	background-color: rgba(26, 34, 51, 150);
++}
++.card.focusable:hover { border-color: #46546f; }
++.card:focus, .card.focusable:focus { border-color: #4fb3ff; background-color: rgba(79, 179, 255, 48); }
++.cpic {
++	position: relative;
++	height: 0;
++	padding-top: 62.5%;
++	background-color: #121929;
++	border-radius: 7dp 7dp 0 0;
++}
++.cimg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 7dp 7dp 0 0; }
++.card.old .cimg { opacity: 0.4; }
++.cplus {
++	position: absolute;
++	left: 0;
++	top: 50%;
++	width: 100%;
++	height: 48dp;
++	line-height: 48dp;
++	margin-top: -24dp;
++	text-align: center;
++	font-size: 38dp;
++	color: #5d6880;
++}
++.card:focus .cplus { color: #4fb3ff; }
++.cname { padding: 5dp 10dp 0 10dp; font-size: 16dp; font-weight: 600; color: #ffffff; white-space: nowrap; overflow: hidden; }
++.ctime { height: 24dp; padding: 0 10dp 5dp 10dp; font-size: 14dp; color: #aeb8ca; white-space: nowrap; overflow: hidden; }
++.card.empty .cname { color: #8f9bb2; }
++/* for the mouse; keys and pads have the hints in the footer */
++.cacts { position: absolute; right: 5dp; bottom: 5dp; visibility: hidden; }
++.card:hover .cacts { visibility: visible; }
++.cact {
++	display: inline-block;
++	height: 24dp;
++	line-height: 24dp;
++	margin-left: 4dp;
++	padding: 0 8dp;
++	font-size: 13dp;
++	font-weight: 600;
++	color: #e3e8f1;
++	background-color: rgba(8, 12, 22, 225);
++	border-radius: 5dp;
++}
++.cact:hover { background-color: #2f6fa3; color: #ffffff; }
++.cact.del:hover { background-color: #a34640; }
++/* ---- save: levels ----------------------------------------------------------------------------- */
++.cards.levels { padding-bottom: 12dp; }
++.level .cname { font-size: 14dp; }
++.card.locked .cimg { opacity: 0.25; image-color: #8a8f9a; }
++.card.locked .cname, .card.locked .ctime { color: #69748a; }
++.card.blank { visibility: hidden; }
++.card.here { border-color: #5d8a4e; }
++.card.here .ctime { color: #9fd38c; }
++.button.small { height: 38dp; line-height: 34dp; padding: 0 16dp; font-size: 16dp; margin-left: 10dp; }
++#sv-new { margin-right: 17dp; }
++
+ /* ---- message ------------------------------------------------------------------------------- */
+ #mshade {
+ 	position: absolute;
+@@ -622,3 +696,12 @@ scrollbarvertical { width: 6dp; margin-left: 4dp; }
+ scrollbarvertical slidertrack { background-color: transparent; }
+ scrollbarvertical sliderbar { background-color: #283044; border-radius: 3dp; }
+ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { height: 0; }
++
++/* Narrow windows (4:3): the same rows, tighter. */
++@media (max-aspect-ratio: 3/2) {
++	.ptab { padding: 0 13dp; font-size: 22dp; }
++	.pquit { padding: 0 10dp; font-size: 15dp; }
++	.cname { font-size: 14dp; }
++	.level .cname { font-size: 11.5dp; padding: 6dp 6dp 1dp 8dp; }
++	.button.small { min-width: 0; padding: 0 9dp; font-size: 15dp; }
++}
+diff --git a/include/dreamcomp/frontend.h b/include/dreamcomp/frontend.h
+index bd744bc..00b5fa1 100644
+--- a/include/dreamcomp/frontend.h
++++ b/include/dreamcomp/frontend.h
+@@ -9,6 +9,7 @@
+ #include <filesystem>
+ #include <functional>
+ #include <string>
++#include <vector>
+ 
+ #include "dreamcomp/hud.h"
+ 
+@@ -45,6 +46,8 @@ struct LaunchContext {
+     std::string tab;                       // screen: launcher | settings/<general|controls|graphics|sound|mods>
+     std::string version;                   // shown bottom-left: "dreamcomp 0.1.0 · Soulcalibur 0.1.0"
+     int width = 1280, height = 720;        // window (and screenshot) size
++    std::filesystem::path states;          // where the game keeps its state; empty: it does not
++    std::string* start_from = nullptr;     // out, with Start: "" goes on, "new" starts over, else a state file
+ };
+ 
+ enum class Outcome {
+@@ -61,6 +64,7 @@ struct OverlayContext {
+     Settings* settings = nullptr;
+     const PortInfo* port = nullptr;
+     std::filesystem::path config, exe_dir;
++    std::filesystem::path states;  // as in LaunchContext
+     std::string version;
+     // What the platform offers (dreamcomp). A console title (the PS5's) has no window to switch,
+     // no program to open a folder or a page with, and nothing to quit to from inside the game:
+@@ -73,6 +77,9 @@ struct OverlayContext {
+     bool keyboard = true;          // false: no keyboard; hints and Controls are the pad's only
+     bool playstation = false;      // PlayStation button glyphs whatever pad SDL reports
+     std::function<void()> applied;  // after Apply: re-read the settings that apply live
++    // The command line of a second, silent run that puts pictures of the levels into `dir`, going there from `state`.
++    // Empty: the port has none.
++    std::function<std::vector<std::string>(const std::filesystem::path& dir, const std::filesystem::path& state)> picture_run;
+     // The F1 HUD editor (docs/HUD.md). hud_watch starts/stops the per-frame snapshots,
+     // hud_snapshot copies the newest (false: none yet); hud_edit and hud_save must be called on
+     // the game thread (the overlay posts them).
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 109b38a..4aaa4ad 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -14,8 +14,10 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <string>
+ 
+ namespace dream {
++class StateIo;
+ class System;
+ }
+ 
+@@ -106,8 +108,35 @@ struct PortInfo {
+     const Cheat* cheats = nullptr;
+     unsigned cheat_count = 0;
+ 
++    // Levels the player may start again or go to from the menu's tab Save. Empty: neither is offered. The first three
++    // functions are called on the menu's thread while the game stands still.
++    struct Level {
++        int id;             // the port's own number
++        const char* world;  // levels in a row with the same one stand in one row
++        const char* name;
++        unsigned scene = 0;  // its picture is taken this many frames into its opening scene; 0: once it is played
++    };
++    const Level* levels = nullptr;
++    unsigned level_count = 0;
++    int (*level_now)() = nullptr;              // the level being played; -1: none, going to one is not possible now
++    std::string (*level_note)(int id) = nullptr;  // what the player has reached there: "2 of 3 stars"
++    void (*go_to_level)(int id) = nullptr;     // the one being played: starts it again
++    bool (*level_open)(int id) = nullptr;      // has the player got that far? If not its card is grey. Empty: every level is open
++    const char* open_levels = nullptr;         // the key of the cheat that opens them all
++    // For the pictures of the levels, which a second, silent run takes from the player's own disc (--level-pictures):
++    // 0 while the level last gone to is still on its way, 1 while a scene plays there, 2 once it is being played.
++    int (*level_shown)() = nullptr;
++
+     // Anything else the port wants each vblank (cheats, debug overlays...).
+     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
++    // Going on where the player left (engine/runtime state.h): the loop in which the game waits for the next frame, as
++    // guest addresses [rest_lo, rest_hi). No function of the port may be running while the game waits there, unless
++    // the port calls the game last of all. 0: the game always starts from the beginning.
++    std::uint32_t rest_lo = 0, rest_hi = 0;
++    // Everything the port remembers from one frame to the next and does not work out again.
++    void (*state)(dream::System& sys, dream::StateIo& io) = nullptr;
++    unsigned state_version = 1;  // raise it when older states no longer fit the port
++
+     // Once, before the first guest instruction.
+     void (*on_start)(dream::System& sys, Settings& settings) = nullptr;
+ };
+diff --git a/src/core.cpp b/src/core.cpp
+index 9286876..ed24a00 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -15,6 +15,7 @@
+ // Settings it turns into engine flags: texture_pack, dump_textures (docs/TEXTURE-PACKS.md),
+ // rumble (--rumble), mods (--mod, docs/MODS.md), aspect, fullscreen, scale.
+ #include <atomic>
++#include <cerrno>
+ #include <map>
+ #include <mutex>
+ #include <algorithm>
+@@ -38,6 +39,19 @@
+ #include "dreamcomp/settings.h"
+ 
+ #include "dreamcomp/frontend.h"
++#ifndef _WIN32
++#include <sched.h>
++#include <sys/resource.h>
++#ifdef __APPLE__
++#include <signal.h>
++#include <sys/event.h>
++#include <unistd.h>
++#endif
++#ifdef __linux__
++#include <signal.h>
++#include <sys/prctl.h>
++#endif
++#endif
+ 
+ #ifndef DREAMCOMP_VERSION
+ #define DREAMCOMP_VERSION "?"
+@@ -98,6 +112,47 @@ std::filesystem::path exe_dir(const std::string& argv0) {
+     return ec ? std::filesystem::current_path() : p.parent_path();
+ }
+ 
++// This program, for starting it again.
++std::filesystem::path exe_file(const std::string& argv0) {
++    std::error_code ec;
++#ifdef _WIN32
++    wchar_t buf[MAX_PATH];
++    if (const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH); n > 0 && n < MAX_PATH)
++        return buf;
++#elif defined(__linux__)
++    if (auto p = std::filesystem::read_symlink("/proc/self/exe", ec); !ec)
++        return p;
++#endif
++    return std::filesystem::absolute(argv0, ec);
++}
++
++// Behind everything else that runs, the game this one was started from above all.
++void step_back() {
++#ifdef _WIN32
++    SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
++#else
++    if (setpriority(PRIO_PROCESS, 0, 19) != 0)
++        std::fprintf(stderr, "dreamcomp: priority: %s\n", std::strerror(errno));
++#ifdef __APPLE__
++    // Never without the game it belongs to: a second small process ends this one, which may be stopped, after the game.
++    const pid_t game = getppid(), self = getpid();
++    if (fork() == 0) {
++        const int q = kqueue();
++        struct kevent ends[2], first;
++        EV_SET(&ends[0], game, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, nullptr);
++        EV_SET(&ends[1], self, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, nullptr);
++        if (kevent(q, ends, 2, &first, 1, nullptr) != 1 || first.ident != static_cast<uintptr_t>(self))
++            kill(self, SIGKILL);
++        _exit(0);
++    }
++#elif defined(__linux__)
++    const sched_param p{};
++    sched_setscheduler(0, SCHED_IDLE, &p);
++    prctl(PR_SET_PDEATHSIG, SIGKILL);  // never without the game it belongs to
++#endif
++#endif
++}
++
+ bool has_flag(const std::vector<std::string>& a, const char* f) {
+     return std::find(a.begin(), a.end(), f) != a.end();
+ }
+@@ -320,6 +375,11 @@ public:
+         drop_flag(args, "--launcher-tab", true);
+         drop_flag(args, "--launcher-screen", true);
+         drop_flag(args, "--launcher-size", true);
++        // The silent run that takes the pictures of the levels (frontend/overlay.cpp starts it).
++        pictures_ = std::filesystem::u8path(flag_value(args, "--level-pictures"));
++        drop_flag(args, "--level-pictures", true);
++        if (!pictures_.empty())
++            step_back();
+         // Double-clicked, or the launcher asked for: the play path with the saved settings.
+         const bool play = bare || want_launcher;
+ 
+@@ -345,8 +405,9 @@ public:
+         }
+         // The launcher runs before anything is derived from the settings: Start saves the
+         // player's choices, and everything below builds the engine's flags from them.
++        std::string start_from;
+         if (!shot.empty() || (play && !no_launcher))
+-            run_launcher(args, shot, shot_tab, shot_size);
++            run_launcher(start_from, args, shot, shot_tab, shot_size);
+         // `--set` is parsed after this, but the texture keys decide which engine flags to add
+         // here, so those two are applied now. parse_arg sets them again to the same value, and a
+         // setting only becomes dirty once, so --save-settings behaves as it does for any key.
+@@ -414,6 +475,7 @@ public:
+         // For the in-game menu (wants_overlay()).
+         config_path_ = flag_value(args, "--config");
+         exe_dir_ = exe_dir(args[0]);
++        exe_file_ = exe_file(args[0]);
+         // HUD overrides: the port's beside its config, the player's beside the settings.
+         if (!config_path_.empty())
+             hud_port_file_ = config_path_.parent_path() / "hud_overrides.ini";
+@@ -428,6 +490,7 @@ public:
+                 args.push_back(disc);
+             }
+         }
++        disc_path_ = flag_value(args, "--disc");
+         // Played in a window -- double-clicked, --launcher, or `--window` (tools/dc.py run) -- with
+         // the player's saved choices. A flag given on the command line wins (scenarios pass their
+         // own --scale and --vmu). Until 2026-10-07 only the first two got them: `dc.py run
+@@ -449,6 +512,19 @@ public:
+                 args.push_back("--vmu");
+                 args.push_back(vmu);
+             }
++            // Go on where the player left. A run with scripted input or a fixed end is a test and starts afresh.
++            const bool test = has_flag(args, "--press") || has_flag(args, "--max-frames") || has_flag(args, "--resume");
++            if (const auto dir = states_dir(); !dir.empty() && !has_flag(args, "--state-dir") && !test &&
++                                               g_settings.get_bool("autosave", true)) {
++                args.push_back("--state-dir");
++                args.push_back(dir.string());
++                if (start_from.empty())
++                    args.push_back("--continue");
++                else if (start_from != "new") {
++                    args.push_back("--continue-from");
++                    args.push_back(start_from);
++                }
++            }
+         }
+     }
+ 
+@@ -481,7 +557,13 @@ public:
+ 
+     // The launcher window (docs/FRONTEND.md). Quit ends the process; Start returns with the
+     // settings saved; a launcher that cannot open says why and the game starts as before.
+-    static void run_launcher(const std::vector<std::string>& args, const std::string& shot,
++    // Next to the settings. Empty when the port names no place to go on from.
++    static std::filesystem::path states_dir() {
++        return g_port && g_port->rest_hi && !g_settings.file().empty() ? g_settings.file().parent_path() / "states"
++                                                                      : std::filesystem::path();
++    }
++
++    static void run_launcher(std::string& start_from, const std::vector<std::string>& args, const std::string& shot,
+                              const std::string& tab, const std::string& size) {
+ #ifdef DREAMCOMP_WITH_FRONTEND
+         frontend::LaunchContext ctx;
+@@ -492,6 +574,8 @@ public:
+         ctx.screenshot = shot;
+         ctx.tab = tab;
+         ctx.version = version_line();
++        ctx.states = states_dir();
++        ctx.start_from = &start_from;
+         if (const auto x = size.find('x'); x != std::string::npos) {
+             ctx.width = std::clamp(std::atoi(size.c_str()), 640, 7680);
+             ctx.height = std::clamp(std::atoi(size.c_str() + x + 1), 360, 4320);
+@@ -511,7 +595,7 @@ public:
+         if (out == frontend::Outcome::Error)
+             std::fprintf(stderr, "launcher: %s; starting the game directly\n", err.c_str());
+ #else
+-        (void)args, (void)tab, (void)size;
++        (void)start_from, (void)args, (void)tab, (void)size;
+         if (!shot.empty()) {
+             std::fprintf(stderr, "launcher: this build has no launcher (SDL3 not found)\n");
+             std::exit(1);
+@@ -535,8 +619,8 @@ public:
+                      "                         when started with no arguments)\n"
+                      "  --no-launcher          skip it (also DREAMCOMP_NO_LAUNCHER=1)\n"
+                      "  --launcher-screenshot FILE.png  write the frontend's screens as PNGs, exit\n"
+-                     "  --launcher-screen NAME launcher, or settings/TAB (general, controls,\n"
+-                     "                         graphics, sound, mods)\n"
++                     "  --launcher-screen NAME launcher, or settings/TAB (save, general,\n"
++                     "                         controls, graphics, sound, mods)\n"
+                      "  In a window, Escape or a pad's Select/Back opens the settings panel over\n"
+                      "  the running game; DREAMCOMP_NO_OVERLAY=1 turns that off.\n"
+                      "  --launcher-size WxH    launcher window size (default 1280x720)\n"
+@@ -606,6 +690,8 @@ public:
+             overlay_->on_vblank(vblanks_);
+ #endif
+         ++vblanks_;
++        if (!pictures_.empty())
++            photograph_levels();
+         follow_window();
+         if (g_port && g_port->widescreen)
+             g_port->widescreen(sys, widescreen() ? target_aspect() : 4.0f / 3.0f);
+@@ -625,6 +711,55 @@ public:
+         }
+     }
+ 
++    // One level after the other, a picture of each that has none, then the end. A scene that waits for a button is
++    // photographed too; from there the game cannot go on, so this run ends and another one does the rest.
++    void photograph_levels() {
++        auto& hc = dream::host::host_controls();
++        const auto file = [&](int id) { return pictures_ / ("level-" + std::to_string(id) + ".png"); };
++        std::error_code ec;
++        const auto done = [&] {
++            if (hc.quit)
++                hc.quit();
++        };
++        if (!g_port || !g_port->level_shown || !g_port->go_to_level || !g_port->level_now || !hc.take_picture)
++            return done();
++        if (++tour_frames_ > 6000)
++            return done();
++        if (tour_level_ < 0) {
++            unsigned i = 0;
++            while (i < g_port->level_count && std::filesystem::exists(file(g_port->levels[i].id), ec))
++                ++i;
++            if (i == g_port->level_count)
++                return done();
++            if (g_port->level_now() < 0)
++                return;
++            tour_level_ = g_port->levels[i].id;
++            tour_scene_ = g_port->levels[i].scene ? g_port->levels[i].scene : 900;
++            tour_frames_ = tour_seen_ = tour_played_ = 0;
++            tour_asked_ = false;
++            g_port->go_to_level(tour_level_);
++            return;
++        }
++        if (tour_asked_) {
++            if (std::filesystem::exists(file(tour_level_), ec)) {
++                tour_level_ = -1;
++                tour_frames_ = 0;
++            } else if (tour_frames_ > 600) {
++                done();
++            }
++            return;
++        }
++        const int shown = g_port->level_shown();
++        tour_seen_ = shown ? tour_seen_ + 1 : 0;
++        tour_played_ = shown == 2 ? tour_played_ + 1 : 0;
++        if ((tour_scene_ == 900 && tour_played_ > 45) || tour_seen_ > tour_scene_) {
++            const auto name = file(tour_level_).u8string();
++            hc.take_picture(std::string(name.begin(), name.end()), target_aspect());
++            tour_asked_ = true;
++            tour_frames_ = 0;
++        }
++    }
++
+     // Widescreen HUD correction (PortInfo::hud, docs/HUD.md, src/hud.cpp) with the port's and the
+     // player's overrides. While the F1 editor watches, every frame also leaves a snapshot of the
+     // HUD for it -- with a 4:3 picture too, where nothing is moved.
+@@ -807,6 +942,18 @@ public:
+             oc.config = config_path_;
+             oc.exe_dir = exe_dir_;
+             oc.version = version_line();
++            oc.states = states_dir();
++            if (g_port && g_port->level_shown && !oc.states.empty() && !disc_path_.empty())
++                oc.picture_run = [this](const std::filesystem::path& dir, const std::filesystem::path& state) {
++                    const auto u8 = [](const std::filesystem::path& p) {
++                        const auto s = p.u8string();
++                        return std::string(s.begin(), s.end());
++                    };
++                    return std::vector<std::string>{u8(exe_file_), "--no-launcher", "--config", u8(config_path_), "--disc", disc_path_,
++                                                    "--settings", u8(dir / "none.ini"), "--vmu", u8(dir / "card.tmp"), "--resume", u8(state),
++                                                    "--unthrottled", "--no-audio", "--set", "aspect=16:9", "--max-seconds", "900",
++                                                    "--level-pictures", u8(dir)};
++                };
+ #ifdef DREAMCOMP_CONSOLE
+             // A console title (DREAMCOMP_CONSOLE, set by the platform's build): no windows, no
+             // desktop programs, no quitting from the menu.
+@@ -928,10 +1075,27 @@ public:
+                     g_settings.get_bool("fullscreen", false) ? "on" : "off");
+     }
+ 
++    bool rest_loop(std::uint32_t& lo, std::uint32_t& hi) override {
++        if (!g_port || !g_port->rest_hi)
++            return false;
++        lo = g_port->rest_lo;
++        hi = g_port->rest_hi;
++        return true;
++    }
++    void state(dream::System& sys, dream::StateIo& io) override {
++        if (g_port && g_port->state)
++            g_port->state(sys, io);
++    }
++    std::string state_key() override {
++        return g_port && g_port->id ? std::string(g_port->id) + ' ' + std::to_string(g_port->state_version) : "";
++    }
++
+     void on_stop(dream::System& sys, const char* why) override {
+ #ifdef DREAMCOMP_WITH_FRONTEND
+         overlay_.reset();
+ #endif
++        if (std::error_code ec; !pictures_.empty())
++            std::filesystem::remove(pictures_ / "card.tmp", ec);
+         if (hud_corrected_)
+             std::printf("dreamcomp: widescreen HUD: %llu primitives corrected\n",
+                         static_cast<unsigned long long>(hud_corrected_));
+@@ -995,6 +1159,12 @@ private:
+     std::chrono::steady_clock::time_point original_view_at_{};
+     bool save_on_exit_ = false;
+     std::filesystem::path config_path_, exe_dir_;
++    std::filesystem::path exe_file_;
++    std::string disc_path_;
++    std::filesystem::path pictures_;  // --level-pictures: this run only takes them
++    int tour_level_ = -1;             // the one being photographed
++    unsigned tour_frames_ = 0, tour_seen_ = 0, tour_played_ = 0, tour_scene_ = 0;
++    bool tour_asked_ = false;
+     std::uint64_t vblanks_ = 0;
+ #ifdef DREAMCOMP_WITH_FRONTEND
+     std::unique_ptr<frontend::Overlay> overlay_;
+diff --git a/src/frontend/frontend_common.h b/src/frontend/frontend_common.h
+index 496747e..890d333 100644
+--- a/src/frontend/frontend_common.h
++++ b/src/frontend/frontend_common.h
+@@ -2,11 +2,16 @@
+ #pragma once
+ 
+ #include <RmlUi/Core.h>
++#include <SDL3/SDL_filesystem.h>
+ 
++#include <algorithm>
++#include <cstdint>
+ #include <cstdio>
+ #include <filesystem>
+ #include <string>
+ 
++#include "dream/runtime/state.h"
++
+ namespace dreamcomp::frontend {
+ 
+ inline std::string u8_path(const std::filesystem::path& p) {
+@@ -14,26 +19,79 @@ inline std::string u8_path(const std::filesystem::path& p) {
+     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+ }
+ 
++// Where the game's states are. A picture "state-picture/NAME.anything" is the one inside NAME.state there; what comes
++// after the name only tells a new picture from the one RmlUi remembers.
++inline std::filesystem::path& state_pictures() {
++    static std::filesystem::path dir;
++    return dir;
++}
++
++// The pictures of the levels lie beside the states, "level-picture/level-ID.anything" is level-ID.png there.
++inline std::filesystem::path level_pictures(const std::filesystem::path& states) { return states.parent_path() / "levels"; }
++
++// When a file or folder last changed, 0 without one. std::filesystem knows only whole seconds in the Windows build.
++inline SDL_Time changed_at(const std::filesystem::path& path) {
++    const auto name = path.u8string();
++    SDL_PathInfo info;
++    return SDL_GetPathInfo(reinterpret_cast<const char*>(name.c_str()), &info) ? info.modify_time : 0;
++}
++
+ // Paths are UTF-8; on Windows fopen would read them as the ANSI code page.
+ class Utf8FileInterface final : public Rml::FileInterface {
+ public:
+     Rml::FileHandle Open(const Rml::String& path) override {
++        constexpr const char* kMark = "state-picture/";
++        if (const auto mark = path.rfind(kMark); mark != Rml::String::npos) {
++            const std::string name = path.substr(mark + std::char_traits<char>::length(kMark));
++            const auto file = state_pictures() / (name.substr(0, name.find('.')) + ".state");
++            std::uint64_t at = 0, size = 0;
++            if (!dream::StateFile::picture(file, at, size))
++                return {};
++            return open(file, static_cast<long>(at), static_cast<long>(size));
++        }
++        constexpr const char* kLevel = "level-picture/";
++        if (const auto mark = path.rfind(kLevel); mark != Rml::String::npos) {
++            const std::string name = path.substr(mark + std::char_traits<char>::length(kLevel));
++            return open(level_pictures(state_pictures()) / (name.substr(0, name.find('.')) + ".png"), 0, -1);
++        }
++        return open(std::filesystem::u8path(path), 0, -1);
++    }
++    void Close(Rml::FileHandle h) override {
++        std::fclose(part(h)->file);
++        delete part(h);
++    }
++    size_t Read(void* buf, size_t size, Rml::FileHandle h) override {
++        const long left = part(h)->size - static_cast<long>(Tell(h));
++        return left <= 0 ? 0 : std::fread(buf, 1, std::min(size, static_cast<size_t>(left)), part(h)->file);
++    }
++    bool Seek(Rml::FileHandle h, long offset, int origin) override {
++        const Part& p = *part(h);
++        if (origin == SEEK_CUR)
++            return std::fseek(p.file, offset, SEEK_CUR) == 0;
++        return std::fseek(p.file, p.start + (origin == SEEK_END ? p.size : 0) + offset, SEEK_SET) == 0;
++    }
++    size_t Tell(Rml::FileHandle h) override { return static_cast<size_t>(std::ftell(part(h)->file) - part(h)->start); }
++
++private:
++    struct Part {  // of a file; usually all of it
++        std::FILE* file;
++        long start, size;
++    };
++    static Part* part(Rml::FileHandle h) { return reinterpret_cast<Part*>(h); }
++    static Rml::FileHandle open(const std::filesystem::path& path, long start, long size) {
+ #ifdef _WIN32
+-        std::FILE* f = _wfopen(std::filesystem::u8path(path).c_str(), L"rb");
++        std::FILE* f = _wfopen(path.c_str(), L"rb");
+ #else
+         std::FILE* f = std::fopen(path.c_str(), "rb");
+ #endif
+-        return reinterpret_cast<Rml::FileHandle>(f);
+-    }
+-    void Close(Rml::FileHandle f) override { std::fclose(reinterpret_cast<std::FILE*>(f)); }
+-    size_t Read(void* buf, size_t size, Rml::FileHandle f) override {
+-        return std::fread(buf, 1, size, reinterpret_cast<std::FILE*>(f));
+-    }
+-    bool Seek(Rml::FileHandle f, long offset, int origin) override {
+-        return std::fseek(reinterpret_cast<std::FILE*>(f), offset, origin) == 0;
+-    }
+-    size_t Tell(Rml::FileHandle f) override {
+-        return static_cast<size_t>(std::ftell(reinterpret_cast<std::FILE*>(f)));
++        if (!f)
++            return {};
++        if (size < 0) {
++            std::fseek(f, 0, SEEK_END);
++            size = std::ftell(f);
++        }
++        std::fseek(f, start, SEEK_SET);
++        return reinterpret_cast<Rml::FileHandle>(new Part{f, start, size});
+     }
+ };
+ 
+diff --git a/src/frontend/launcher.cpp b/src/frontend/launcher.cpp
+index a398bdc..700a8e4 100644
+--- a/src/frontend/launcher.cpp
++++ b/src/frontend/launcher.cpp
+@@ -121,7 +121,7 @@ public:
+         }
+         context_->SetDensityIndependentPixelRatio(static_cast<float>(h) / 720.0f);
+ 
+-        UiConfig cfg{ctx_.settings, ctx_.port, ctx_.config, ctx_.exe_dir, ctx_.version};
++        UiConfig cfg{ctx_.settings, ctx_.port, ctx_.config, ctx_.exe_dir, ctx_.states, ctx_.version};
+         UiHost host;
+         host.pick_disc = [this] { pick_disc(); };
+         host.start = [this] {
+@@ -129,6 +129,12 @@ public:
+             outcome_ = Outcome::Start;
+             done_ = true;
+         };
++        host.go_to = [this](std::string from) {
++            if (ctx_.start_from)
++                *ctx_.start_from = std::move(from);
++            outcome_ = Outcome::Start;
++            done_ = true;
++        };
+         host.exit_game = [this] {
+             outcome_ = Outcome::Quit;
+             done_ = true;
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index f50c03a..556cb54 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -1,10 +1,13 @@
+ #include "menu_ui.h"
+ 
++#include "frontend_common.h"
++
+ #include <SDL3/SDL.h>
+ 
+ #include <algorithm>
+ #include <cctype>
+ #include <cmath>
++#include <ctime>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -13,6 +16,8 @@
+ 
+ #include "RmlUi_Platform_SDL.h"
+ #include "dream/render/vk/window.h"
++#include "dream/runtime/host_ext.h"
++#include "dream/runtime/state.h"
+ #include "dreamcomp/port.h"
+ #include "dreamcomp/settings.h"
+ 
+@@ -20,23 +25,29 @@ namespace dreamcomp::frontend {
+ 
+ namespace {
+ 
+-constexpr const char* kTabs[][2] = {{"graphics", "Graphics"},
++constexpr const char* kTabs[][2] = {{"save", "Save"},
++                                    {"graphics", "Graphics"},
+                                     {"sound", "Sound"},
+                                     {"general", "Game"},
+                                     {"controls", "Controls"},
+                                     {"mods", "Mods"}};
+-constexpr int kTabCount = 5;
+-constexpr int kControlsTab = 3;
++constexpr int kTabCount = 6;
++constexpr int kSaveTab = 0;
++constexpr int kControlsTab = 4;
+ 
+ // PromptFont code points, the same table RecompFrontend uses (recompinput/src/input_types.cpp):
+ // Xbox-style face buttons, whatever the pad.
+ constexpr const char* kGlyphA = "\xE2\x86\xA7";      // U+21A7
+ constexpr const char* kGlyphB = "\xE2\x86\xA6";      // U+21A6
++constexpr const char* kGlyphX = "\xE2\x86\xA4";      // U+21A4
++constexpr const char* kGlyphY = "\xE2\x86\xA5";      // U+21A5
+ constexpr const char* kGlyphLB = "\xE2\x86\x98";     // U+2198
+ constexpr const char* kGlyphRB = "\xE2\x86\x99";     // U+2199
+-// PlayStation's (dreamcomp): Cross, Circle, L1, R1
++// PlayStation's (dreamcomp): Cross, Circle, Square, Triangle, L1, R1
+ constexpr const char* kGlyphCross = "\xE2\x87\xA3";   // U+21E3
+ constexpr const char* kGlyphCircle = "\xE2\x87\xA2";  // U+21E2
++constexpr const char* kGlyphSquare = "\xE2\x87\xA0";    // U+21E0
++constexpr const char* kGlyphTriangle = "\xE2\x87\xA1";  // U+21E1
+ constexpr const char* kGlyphL1 = "\xE2\x86\xB0";      // U+21B0
+ constexpr const char* kGlyphR1 = "\xE2\x86\xB1";      // U+21B1
+ constexpr const char* kGlyphEnter = "\xE2\x90\xAE";  // U+242E
+@@ -320,6 +331,9 @@ MenuUi::MenuUi(const UiConfig& cfg, Mode mode, UiHost host)
+         game_error_ = "the game's configuration file was not found next to the executable";
+     }
+     panel_ = mode_ == Mode::InGame;
++    state_pictures() = cfg_.states;
++    if (!tab_shown(tab_))
++        tab_ = kSaveTab + 1;
+ }
+ 
+ MenuUi::~MenuUi() {
+@@ -408,7 +422,7 @@ void MenuUi::show(const std::string& screen) {
+ 
+ void MenuUi::open_panel(const std::string& tab) {
+     for (int i = 0; i < kTabCount; ++i)
+-        if (tab == kTabs[i][0])
++        if (tab == kTabs[i][0] && tab_shown(i))
+             tab_ = i;
+     if (!panel_ && mode_ == Mode::Pregame)
+         panel_from_ = focus_id();
+@@ -424,7 +438,7 @@ void MenuUi::open_panel(const std::string& tab) {
+ 
+ void MenuUi::close_panel() {
+     apply();
+-    if (modal_open_ && modal_.confirm_quit) {
++    if (modal_open_ && (modal_.confirm_quit || !modal_.yes.empty())) {
+         modal_open_ = false;
+         dirty_ = true;
+     }
+@@ -600,6 +614,185 @@ float MenuUi::draft_aspect() const {
+ 
+ // ---- pages ------------------------------------------------------------------------------------------
+ 
++bool MenuUi::has_state() const {
++    std::error_code ec;
++    return !cfg_.states.empty() && draft_.get_bool("autosave", true) &&
++           std::filesystem::exists(cfg_.states / "continue.state", ec);
++}
++
++// "10 minutes ago", "Today, 15:12", "Yesterday, 21:05", "Dec 24, 18:30", for a state file.
++static std::string file_time(const std::filesystem::path& file, bool ago) {
++    std::error_code ec;
++    const auto t = std::filesystem::last_write_time(file, ec);
++    if (ec)
++        return {};
++    const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::filesystem::file_time_type::clock::now() - t);
++    const long long minutes = std::max<long long>(0, age.count() / 60);
++    if (ago && minutes < 60)
++        return minutes < 1 ? "Just now" : std::to_string(minutes) + (minutes == 1 ? " minute ago" : " minutes ago");
++    const std::time_t now = std::time(nullptr), then = now - static_cast<std::time_t>(age.count());
++    const std::tm a = *std::localtime(&now), b = *std::localtime(&then);
++    std::tm noon = a;
++    noon.tm_hour = 12, noon.tm_min = noon.tm_sec = 0;
++    const std::time_t before = std::mktime(&noon) - 24 * 3600;
++    const std::tm y = *std::localtime(&before);
++    char day[32], clock[16];
++    std::strftime(clock, sizeof clock, "%H:%M", &b);
++    if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday)
++        std::snprintf(day, sizeof day, "Today");
++    else if (y.tm_year == b.tm_year && y.tm_yday == b.tm_yday)
++        std::snprintf(day, sizeof day, "Yesterday");
++    else
++        std::strftime(day, sizeof day, "%b %d", &b);
++    return std::string(day) + ", " + clock;
++}
++
++bool MenuUi::tab_shown(int t) const { return t != kSaveTab || !cfg_.states.empty(); }
++
++bool MenuUi::states_on() const {
++    return mode_ == Mode::InGame ? static_cast<bool>(dream::host::host_controls().go_to_state)
++                                 : draft_.get_bool("autosave", true);
++}
++
++bool MenuUi::can_save() const { return mode_ == Mode::InGame && states_on() && dream::host::host_controls().save_here; }
++
++// `slot`: the player's own place, 0 for a state the game kept.
++std::string MenuUi::save_card(const std::string& id, const std::string& file, const std::string& name, int slot) {
++    const auto path = cfg_.states / (file + ".state");
++    std::error_code ec;
++    if (!std::filesystem::exists(path, ec)) {
++        const bool here = can_save();
++        return "<div id=\"" + id + "\" class=\"card empty" + (here ? " focusable\" act=\"save-here:" + std::to_string(slot) : "") +
++               "\"><div class=\"cpic\"><div class=\"cplus\">" + (here ? "+" : "") + "</div></div><div class=\"cname\">" + esc(name) +
++               "</div><div class=\"ctime\">" + (here ? "Save here" : "Empty") + "</div></div>";
++    }
++    // A state of another version cannot be used. Only the running game knows which those are.
++    const std::string now = mode_ == Mode::InGame ? dream::host::host_controls().state_key : std::string();
++    const bool usable = now.empty() || dream::StateFile::key(path) == now;
++    std::uint64_t at = 0, size = 0;
++    std::string s = "<div id=\"" + id + "\" class=\"card focusable" + (usable ? "\" act=\"go:" + file : " old\" act=\"old") +
++                    "\" file=\"" + file + "\" slot=\"" + std::to_string(slot) + "\"><div class=\"cpic\">";
++    if (dream::StateFile::picture(path, at, size)) {
++        const auto stamp = changed_at(path);
++        const std::string src = "state-picture/" + file + "." + std::to_string(static_cast<long long>(stamp)) + "-" + std::to_string(size) + ".png";
++        pictures_[src] = file;
++        s += "<img class=\"cimg\" src=\"" + src + "\"/>";
++    }
++    s += "<div class=\"cacts\">";
++    if (slot && can_save())
++        s += "<span class=\"cact\" act=\"ask-save:" + id + "\">Save over</span>";
++    s += "<span class=\"cact del\" act=\"ask-delete:" + id + "\">Delete</span></div></div><div class=\"cname\">" + esc(name) +
++         "</div><div class=\"ctime\">" + (usable ? (slot ? file_time(path, false) : std::string()) : std::string("Older version")) +
++         "</div></div>";
++    return s;
++}
++
++std::string MenuUi::tab_save() {
++    if (!states_on())
++        return "<div class=\"pnote\">Saving anywhere is switched off. Switch on \"Continue where you stopped\" in the tab Game" +
++               std::string(mode_ == Mode::InGame ? "; it takes effect the next time the game starts." : ".") + "</div>";
++    if (pictures_.size() > 120) {  // RmlUi keeps every picture it ever loaded
++        Rml::ReleaseTextures();
++        pictures_.clear();
++    }
++    std::error_code ec;
++    states_seen_ = changed_at(cfg_.states);  // before reading: a change meanwhile shows again
++    std::string s = section("Your saves") + "<div class=\"cards\">";
++    for (int i = 1; i <= dream::StateKeeper::kOlder; ++i)
++        s += save_card("sv-saved-" + std::to_string(i), "saved-" + std::to_string(i), "Slot " + std::to_string(i), i);
++    s += "</div>";
++    std::string kept;
++    int n = 0;
++    for (int i = 1; i <= dream::StateKeeper::kOlder; ++i) {
++        const std::string file = "older-" + std::to_string(i);
++        if (std::filesystem::exists(cfg_.states / (file + ".state"), ec))
++            kept += save_card("sv-older-" + std::to_string(++n), file, file_time(cfg_.states / (file + ".state"), true), 0);
++    }
++    s += level_cards();
++    s += section("Kept by the game");
++    s += n ? "<div class=\"cards\">" + kept + "</div>"
++           : std::string("<div class=\"pnote\">One for each time you played, and one every ten minutes. None yet.</div>");
++    return s;
++}
++
++int MenuUi::level_now() const {
++    return mode_ == Mode::InGame && cfg_.port && cfg_.port->level_count && cfg_.port->level_now ? cfg_.port->level_now() : -1;
++}
++
++// Has the player got that far, or does the cheat open them all?
++bool MenuUi::level_open(int id) const {
++    const PortInfo& p = *cfg_.port;
++    return !p.level_open || p.level_open(id) || (p.open_levels && !plays_original() && draft_.get_bool(p.open_levels, false));
++}
++
++std::string MenuUi::level_cards() {
++    level_pictures_missing_ = false;
++    if (level_now() < 0)
++        return {};
++    const PortInfo& p = *cfg_.port;
++    const auto dir = level_pictures(cfg_.states);
++    std::error_code ec;
++    levels_seen_ = changed_at(dir);  // before reading, as above
++    const int now = level_now();
++    std::string s, world;
++    unsigned in_row = 0, taken = 0;
++    for (unsigned i = 0; i < p.level_count; ++i) {
++        const PortInfo::Level& l = p.levels[i];
++        if (world != l.world)
++            in_row = 0;
++        ++in_row;
++        if (world != l.world)
++            s += (world.empty() ? "" : "</div>") + std::string("<div class=\"cards levels\">");
++        world = l.world;
++        const std::string file = "level-" + std::to_string(l.id);
++        const auto at = changed_at(dir / (file + ".png"));
++        std::string picture;
++        if (!at) {
++            level_pictures_missing_ = true;
++        } else {
++            const std::string src = "level-picture/" + file + "." + std::to_string(static_cast<long long>(at)) + ".png";
++            pictures_[src] = file;
++            picture = "<img class=\"cimg\" src=\"" + src + "\"/>";
++            ++taken;
++        }
++        std::string note = l.id == now ? std::string("You are here") : p.level_note ? p.level_note(l.id) : std::string();
++        const bool open = level_open(l.id);
++        note = l.id == now ? note : !open ? "Not reached yet" : note.empty() ? world : world + ", " + note;
++        s += "<div id=\"sv-level-" + std::to_string(l.id) + "\" class=\"card level focusable" + (l.id == now ? " here" : open ? "" : " locked") +
++             "\" act=\"ask-level:" + std::to_string(i) + "\"><div class=\"cpic\">" + picture + "</div><div class=\"cname\">" + esc(l.name) +
++             "</div><div class=\"ctime\">" + esc(note) + "</div></div>";
++        if (i + 1 == p.level_count || world != p.levels[i + 1].world)
++            for (; in_row < 5; ++in_row)  // so that the cards are as wide as in a full row
++                s += "<div class=\"card blank\"></div>";
++    }
++    const std::string title = taking_pictures_ && level_pictures_missing_ ? "Levels - taking pictures, " + std::to_string(taken) + " of " + std::to_string(p.level_count) : "Levels";
++    return section(title.c_str()) + s + "</div>";
++}
++
++std::string MenuUi::save_footer() {
++    std::string s;
++    if (level_now() >= 0)
++        s = "<div id=\"sv-again\" class=\"button small focusable\" act=\"ask-again\">Restart level</div>";
++    if (can_save())
++        s += "<div id=\"sv-new\" class=\"button small focusable\" act=\"ask-new\">Start over</div>";
++    return s;
++}
++
++void MenuUi::ask(const std::string& title, const std::string& text, const std::string& yes, const std::string& act,
++                 bool danger) {
++    modal_ = {};
++    modal_.title = title, modal_.text = text, modal_.yes = yes, modal_.act = act, modal_.danger = danger;
++    modal_.from = focus_id();
++    modal_open_ = true;
++    want_focus_ = "modal-cancel";
++    dirty_ = true;
++}
++
++void MenuUi::card_action(const std::string& kind) {
++    if (panel_ && tab_ == kSaveTab && !modal_open_)
++        run_act(kind + ":" + focus_id(), nullptr);
++}
++
+ std::string MenuUi::page_launcher() const {
+     std::string s = "<div id=\"backdrop\"><div class=\"band b0\"></div><div class=\"band "
+                     "b1\"></div><div class=\"band b2\"></div><div class=\"band b3\"></div><div "
+@@ -615,10 +808,14 @@ std::string MenuUi::page_launcher() const {
+             sub += (sub.empty() ? "" : kDot) + game_.region;
+     }
+     s += "<div id=\"launcher\"><div id=\"l-title\">" + esc(title()) + "</div><div id=\"l-sub\">" +
+-         esc(sub) + "</div><div id=\"lmenu\">";
++         esc(sub) + "</div><div id=\"lmenu\"";
+     const bool ready = playable();
++    s += ready && has_state() ? " class=\"six\">" : ">";
++    const bool go_on = ready && has_state();
+     s += std::string("<div id=\"l-start\" class=\"litem focusable\" act=\"") +
+-         (ready ? "start" : "load") + "\">" + (ready ? "Start Game" : "Load Game") + "</div>";
++         (ready ? "start" : "load") + "\">" + (go_on ? "Continue" : ready ? "Start Game" : "Load Game") + "</div>";
++    if (go_on)
++        s += "<div id=\"l-new\" class=\"litem focusable\" act=\"go:new\">Start Over</div>";
+     s += "<div id=\"l-controls\" class=\"litem focusable\" act=\"panel:controls\">Controls</div>";
+     s += "<div id=\"l-settings\" class=\"litem focusable\" act=\"panel:general\">Settings</div>";
+     s += "<div id=\"l-mods\" class=\"litem focusable\" act=\"panel:mods\">Mods</div>";
+@@ -663,6 +860,13 @@ std::string MenuUi::page_launcher() const {
+ 
+ std::string MenuUi::tab_general() {
+     std::string s;
++    if (!cfg_.states.empty())
++        s += section("Going on") +
++             row_onoff("autosave", "Continue where you stopped", draft_.get_bool("autosave", true),
++                       "Saves the whole game by itself every few seconds, when you open this menu and when you quit. The next "
++                       "start goes on at exactly that point, even in the middle of a level.<br/><br/>The points it keeps, and "
++                       "your own, are in the tab Save. The memory card is separate and works as always.",
++                       false);
+     const bool original = plays_original();
+     if (has_original_view(cfg_.port)) {
+         s += section("Original") +
+@@ -1174,21 +1378,23 @@ std::string MenuUi::page_panel() {
+     descs_.clear();
+     std::string s = "<div id=\"shade\"></div><div id=\"panel\"><div id=\"ptabs\">";
+     for (int i = 0; i < kTabCount; ++i)
+-        s += std::string("<div id=\"tab-") + kTabs[i][0] + "\" class=\"ptab focusable" +
+-             (i == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(i) + "\">" +
+-             kTabs[i][1] + "</div>";
++        if (tab_shown(i))
++            s += std::string("<div id=\"tab-") + kTabs[i][0] + "\" class=\"ptab focusable" +
++                 (i == tab_ ? " active" : "") + "\" act=\"tab:" + std::to_string(i) + "\">" +
++                 kTabs[i][1] + "</div>";
+     s += "<div class=\"pspacer\"></div>";
+     if (cfg_.can_quit)
+         s += "<div id=\"p-quit\" class=\"pquit focusable\" act=\"ask-quit\">Quit Game</div>";
+     s += "<div id=\"p-close\" class=\"pclose focusable\" "
+          "act=\"close\">\xC3\x97</div></div><div id=\"pbody\"" +
+-         std::string(tab_ == kControlsTab && ctl_view_ == 0 ? " class=\"wide\"" : "") +
++         std::string(tab_ == kSaveTab || (tab_ == kControlsTab && ctl_view_ == 0) ? " class=\"wide\"" : "") +
+          "><div id=\"prows\">";
+     rows_.clear();
+     switch (tab_) {
+-    case 0: s += tab_graphics(); break;
+-    case 1: s += tab_sound(); break;
+-    case 2: s += tab_general(); break;
++    case kSaveTab: s += tab_save(); break;
++    case 1: s += tab_graphics(); break;
++    case 2: s += tab_sound(); break;
++    case 3: s += tab_general(); break;
+     case kControlsTab: s += tab_controls(); break;
+     default: s += tab_mods(); break;
+     }
+@@ -1196,17 +1402,27 @@ std::string MenuUi::page_panel() {
+          "id=\"pdesc-note\"></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
+     if (tab_ == kControlsTab)
+         s += glyph(has_pad() ? glyph_a() : kGlyphEnter) + hint("Select");
+-    else
++    else if (tab_ == kSaveTab) {
++        // What applies to the card in focus: card_hints() shows it.
++        s += "<span id=\"h-act\">" + glyph(has_pad() ? glyph_a() : kGlyphEnter) +
++             "<span id=\"h-what\" class=\"hint-text\">Load</span></span><span id=\"h-over\">" +
++             (has_pad() ? glyph(ps_glyphs() ? kGlyphSquare : kGlyphX) : keycap("S")) + hint("Save over") +
++             "</span><span id=\"h-del\">" + (has_pad() ? glyph(ps_glyphs() ? kGlyphTriangle : kGlyphY) : keycap("Del")) +
++             hint("Delete") + "</span>";
++    } else
+         s += keycap("\xE2\x86\x91") + keycap("\xE2\x86\x93") + hint("Choose") +
+              keycap("\xE2\x86\x90") + keycap("\xE2\x86\x92") + hint("Change");
+     if (has_pad())
+-        s += glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs") + glyph(glyph_b()) + hint("Close");
++        s += "<span id=\"h-tabs\">" + glyph(glyph_lb()) + glyph(glyph_rb()) + hint("Tabs") + "</span>" + glyph(glyph_b());
+     else
+-        s += keycap("Q") + keycap("E") + hint("Tabs") + glyph(kGlyphEsc) + hint("Close");
++        s += "<span id=\"h-tabs\">" + keycap("Q") + keycap("E") + hint("Tabs") + "</span>" + glyph(kGlyphEsc);
++    s += hint("Close");
+     s += "</div>";
+     if (tab_ == kControlsTab && ctl_view_ == 1)
+         s += controls_footer();
+-    s += "<div id=\"pending\">";
++    if (tab_ == kSaveTab)
++        s += save_footer();
++    s += tab_ == kSaveTab ? "<div id=\"pending\" class=\"above\">" : "<div id=\"pending\">";
+     if (!toast_.empty())
+         s += esc(toast_);
+     s += "</div>";
+@@ -1216,13 +1432,17 @@ std::string MenuUi::page_panel() {
+ 
+ std::string MenuUi::page_modal() const {
+     std::string s = std::string("<div id=\"mshade\"></div><div id=\"modal\"") +
+-                    (modal_.confirm_quit ? " class=\"confirm\"" : "") +
++                    (modal_.confirm_quit || !modal_.yes.empty() ? " class=\"confirm\"" : "") +
+                     "><div class=\"mtitle\">" + esc(modal_.title) + "</div><div class=\"mtext\">" +
+                     esc(modal_.text) + "</div>" +
+                     (modal_.extra.empty() ? std::string()
+                                           : "<div class=\"hashes\">" + modal_.extra + "</div>") +
+                     "<div class=\"mbuttons\">";
+-    if (modal_.confirm_quit)
++    if (!modal_.yes.empty())
++        s += std::string("<div id=\"modal-yes\" class=\"button focusable") + (modal_.danger ? " danger" : "") +
++             "\" act=\"modal-yes\">" + esc(modal_.yes) +
++             "</div><div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
++    else if (modal_.confirm_quit)
+         s += "<div id=\"modal-quit\" class=\"button danger focusable\" act=\"exit\">Quit</div>"
+              "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
+     else
+@@ -1233,6 +1453,23 @@ std::string MenuUi::page_modal() const {
+ void MenuUi::describe(Rml::Element* e) {
+     if (!doc_ || !panel_)
+         return;
++    if (Rml::Element* what = tab_ == kSaveTab ? doc_->GetElementById("h-what") : nullptr) {
++        // The hints follow the focus, not the mouse: that is what the buttons act on.
++        const Rml::Element* f = focused();
++        const bool card = f && f->IsClassSet("card"), full = card && !f->IsClassSet("empty") && !f->IsClassSet("level");
++        const std::string id = f ? f->GetId() : Rml::String();
++        if (id == hinted_)
++            return;
++        hinted_ = id;
++        redraw_ = true;
++        what->SetInnerRML(!card || f->IsClassSet("level") ? "Select" : full ? "Load" : "Save here");
++        doc_->GetElementById("h-act")->SetProperty("display", full && f->IsClassSet("old") ? "none" : "inline");
++        doc_->GetElementById("h-over")->SetProperty(
++            "display", full && can_save() && f->GetAttribute<int>("slot", 0) > 0 ? "inline" : "none");
++        doc_->GetElementById("h-del")->SetProperty("display", full ? "inline" : "none");
++        doc_->GetElementById("h-tabs")->SetProperty("display", full ? "none" : "inline");  // room for the buttons
++        return;
++    }
+     for (; e; e = e->GetParentNode()) {
+         auto it = descs_.find(e->GetId());
+         if (it == descs_.end())
+@@ -1274,6 +1511,7 @@ void MenuUi::rebuild() {
+     if (auto* rows = doc_->GetElementById("prows"); rows && shown_tab_ == tab_)
+         scrolled = rows->GetScrollTop();
+     shown_tab_ = panel_ ? tab_ : -1;
++    hinted_ = "?";
+     if (auto* page = doc_->GetElementById("page"))
+         page->SetInnerRML(body);
+     ctx_->Update();
+@@ -1284,11 +1522,17 @@ void MenuUi::rebuild() {
+     Rml::Element* target = nullptr;
+     if (!want_focus_.empty()) {
+         target = doc_->GetElementById(want_focus_);
++        // The last card of a row is gone: the one before it.
++        for (char& n = want_focus_.back(); !target && want_focus_.rfind("sv-older-", 0) == 0 && n > '1';)
++            --n, target = doc_->GetElementById(want_focus_);
+         want_focus_.clear();
+     }
+     if (!target && focus_first_) {
+         if (panel_) {
+-            if (auto* rows = doc_->GetElementById("prows"))
++            // A stray press must not load something over the running game: an empty place comes first.
++            if (tab_ == kSaveTab && can_save())
++                target = doc_->QuerySelector("#prows .card.empty");
++            if (auto* rows = target ? nullptr : doc_->GetElementById("prows"))
+                 target = rows->QuerySelector(".focusable");
+             if (!target)
+                 target = doc_->GetElementById(std::string("tab-") + kTabs[tab_][0]);
+@@ -1315,7 +1559,10 @@ void MenuUi::rebuild() {
+ void MenuUi::set_tab(int t) {
+     if (!panel_)
+         return;
+-    tab_ = (t % kTabCount + kTabCount) % kTabCount;
++    const int step = t < tab_ ? -1 : 1;
++    do
++        tab_ = (t % kTabCount + kTabCount) % kTabCount;
++    while (!tab_shown(tab_) && (t += step, true));
+     Rml::Element* f = focused();
+     if (f && f->GetId().rfind("tab-", 0) == 0)
+         want_focus_ = std::string("tab-") + kTabs[tab_][0];
+@@ -1409,7 +1656,7 @@ void MenuUi::apply() {
+ void MenuUi::back() {
+     if (modal_open_) {  // OK on a message, Cancel on the quit question
+         modal_open_ = false;
+-        want_focus_ = modal_.confirm_quit && panel_ ? "p-quit" : "l-start";
++        want_focus_ = !modal_.yes.empty() ? modal_.from : modal_.confirm_quit && panel_ ? "p-quit" : "l-start";
+         dirty_ = true;
+         return;
+     }
+@@ -1433,7 +1680,7 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+     const auto colon = act.find(':');
+     const std::string kind = act.substr(0, colon);
+     const std::string arg = colon == std::string::npos ? std::string() : act.substr(colon + 1);
+-    if (kind == "start" || kind == "exit")
++    if (kind == "start" || kind == "exit" || kind == "go")
+         apply();
+     if (kind == "start") {
+         if (playable() && host_.start)
+@@ -1444,8 +1691,69 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+             dirty_ = true;
+             host_.pick_disc();
+         }
+-    } else if (modal_open_ && kind != "exit" && kind != "modal-ok") {
++    } else if (modal_open_ && kind != "exit" && kind != "modal-ok" && kind != "modal-yes") {
+         return;  // a dialog is up: only its own buttons act
++    } else if (kind == "go") {
++        if (host_.go_to && (mode_ == Mode::InGame || playable()))
++            host_.go_to(arg == "new" ? arg : (cfg_.states / (arg + ".state")).string());
++    } else if (kind == "save-here") {
++        const auto& save = dream::host::host_controls().save_here;
++        const int slot = std::atoi(arg.c_str());
++        toast_ = save && save(slot) ? "Saved in slot " + std::to_string(slot) : "Could not save";
++        toast_until_ = SDL_GetTicks() + 4000;
++        want_focus_ = "sv-saved-" + std::to_string(slot);
++        dirty_ = true;
++    } else if (kind == "delete") {
++        const auto c = arg.find(':');
++        std::error_code ec;
++        std::filesystem::remove(cfg_.states / (arg.substr(0, c) + ".state"), ec);
++        toast_ = ec ? "Could not delete" : "Deleted";
++        toast_until_ = SDL_GetTicks() + 4000;
++        want_focus_ = arg.substr(c + 1);
++        dirty_ = true;
++    } else if (kind == "ask-save" || kind == "ask-delete") {
++        const Rml::Element* card = doc_->GetElementById(arg);
++        const std::string file = card ? card->GetAttribute<Rml::String>("file", "") : std::string();
++        const int slot = card ? card->GetAttribute<int>("slot", 0) : 0;
++        if (!file.empty() && (kind == "ask-delete" || (slot && can_save()))) {
++            const std::string when = file_time(cfg_.states / (file + ".state"), false);
++            if (kind == "ask-save")
++                ask("Save over slot " + std::to_string(slot) + "?", "What you saved there (" + when + ") is replaced by the point you are at now.",
++                    "Save", "save-here:" + std::to_string(slot), false);
++            else
++                ask("Delete this save?", (slot ? "Slot " + std::to_string(slot) + ", " : std::string("Kept by the game, ")) + when + ". It cannot be brought back.",
++                    "Delete", "delete:" + file + ":" + arg, true);
++            modal_.from = arg;
++        }
++    } else if (kind == "ask-new") {
++        ask("Start over?", "The game begins again with its opening films. The point you are at now is kept in the tab Save, and the "
++            "memory card is not touched.", "Start over", "go:new", false);
++    } else if (kind == "ask-again" || kind == "ask-level") {
++        const int now = level_now();
++        const unsigned at = static_cast<unsigned>(std::atoi(arg.c_str()));
++        if (kind == "ask-again" || (at < cfg_.port->level_count && cfg_.port->levels[at].id == now))
++            ask("Restart this level?", "It begins again from its start. What you did in it since then is lost.", "Restart",
++                "level:" + std::to_string(now), false);
++        else if (at < cfg_.port->level_count && !level_open(cfg_.port->levels[at].id)) {
++            toast_ = cfg_.port->open_levels ? "Not reached yet. A cheat in the tab Game opens all levels" : "You have not reached this level yet";
++            toast_until_ = SDL_GetTicks() + 4000;
++            dirty_ = true;
++        } else if (at < cfg_.port->level_count)
++            ask(std::string("Go to ") + cfg_.port->levels[at].name + "?", "The level you are in ends here. What you did in it is lost.", "Go there",
++                "level:" + std::to_string(cfg_.port->levels[at].id), false);
++    } else if (kind == "level") {
++        if (host_.go_to_level)
++            host_.go_to_level(std::atoi(arg.c_str()));
++    } else if (kind == "old") {
++        toast_ = "This one was saved by another version and cannot be loaded";
++        toast_until_ = SDL_GetTicks() + 4000;
++        dirty_ = true;
++    } else if (kind == "modal-yes") {
++        const std::string yes = modal_.act;
++        modal_open_ = false;
++        want_focus_ = modal_.from;
++        dirty_ = true;
++        run_act(yes, nullptr);
+     } else if (kind == "panel") {
+         open_panel(arg);
+     } else if (kind == "close") {
+@@ -1459,7 +1767,9 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
+         modal_open_ = true;
+         modal_ = {"Quit " + title() + "?",
+                   mode_ == Mode::InGame
+-                      ? "The game closes. Your memory card is saved as you play."
++                      ? (!cfg_.states.empty() && draft_.get_bool("autosave", true)
++                             ? "The game closes. Next time it goes on right here."
++                             : "The game closes. Your memory card is saved as you play.")
+                       : "The launcher closes.",
+                   "", true};
+         want_focus_ = "modal-cancel";
+@@ -1780,6 +2090,8 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+             set_tab(tab_ + (k == SDLK_Q ? -1 : 1));
+             return true;
+         }
++        if ((k == SDLK_S || k == SDLK_DELETE) && !ev.key.repeat)
++            card_action(k == SDLK_S ? "ask-save" : "ask-delete");
+         if (k == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT))
+             return false;  // Alt+Enter: the window's fullscreen toggle
+         ctx_->ProcessKeyDown(RmlSDL::ConvertKey(static_cast<int>(k)), RmlSDL::GetKeyModifierState());
+@@ -1827,6 +2139,8 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: pad_dir(Rml::Input::KI_RIGHT); break;
+         case SDL_GAMEPAD_BUTTON_SOUTH: key(Rml::Input::KI_RETURN); break;
+         case SDL_GAMEPAD_BUTTON_EAST: back(); break;
++        case SDL_GAMEPAD_BUTTON_WEST: card_action("ask-save"); break;
++        case SDL_GAMEPAD_BUTTON_NORTH: card_action("ask-delete"); break;
+         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: set_tab(tab_ - 1); break;
+         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: set_tab(tab_ + 1); break;
+         case SDL_GAMEPAD_BUTTON_START:
+@@ -1868,6 +2182,29 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+ }
+ 
+ void MenuUi::tick() {
++    // Another window size lays everything out anew: the focus stays in view.
++    if (ctx_ && doc_ && panel_ && ctx_->GetDimensions() != seen_size_) {
++        seen_size_ = ctx_->GetDimensions();
++        ctx_->Update();
++        if (Rml::Element* f = focused())
++            f->ScrollIntoView(Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest));
++        redraw_ = true;
++    }
++    // Opening the menu keeps the state of this moment, and the older ones move up while it is already on screen.
++    if (panel_ && tab_ == kSaveTab && !modal_open_ && states_on() &&
++        SDL_GetTicks() - states_checked_ > 200) {
++        states_checked_ = SDL_GetTicks();
++        std::error_code ec;
++        if (const auto at = changed_at(cfg_.states); at && at != states_seen_)
++            dirty_ = true;
++        if (level_pictures_missing_ && host_.level_pictures) {
++            const bool taking = host_.level_pictures();
++            const auto at = changed_at(level_pictures(cfg_.states));
++            if (taking != taking_pictures_ || (at && at != levels_seen_))
++                dirty_ = true;
++            taking_pictures_ = taking;
++        }
++    }
+     if (apply_at_ && SDL_GetTicks() >= apply_at_)
+         apply();
+     if (verifying_ && verify_.valid() &&
+@@ -1886,6 +2223,8 @@ void MenuUi::tick() {
+     }
+     if (dirty_)
+         rebuild();
++    if (tab_ == kSaveTab)
++        describe(nullptr);  // the focus event comes before the focus has moved
+ }
+ 
+ void MenuUi::set_visible(bool on) {
+@@ -1940,6 +2279,7 @@ bool MenuUi::script_event(const std::string& k, SDL_Event& e) {
+                              : k == "f3"    ? SDLK_F3
+                              : k == "s"     ? SDLK_S
+                              : k == "p"     ? SDLK_P
++                             : k == "delete" ? SDLK_DELETE
+                              : k == "tab"   ? SDLK_TAB
+                              : k == "q"     ? SDLK_Q
+                              : k == "e"     ? SDLK_E
+diff --git a/src/frontend/menu_ui.h b/src/frontend/menu_ui.h
+index f39f089..37fdeb9 100644
+--- a/src/frontend/menu_ui.h
++++ b/src/frontend/menu_ui.h
+@@ -41,6 +41,9 @@ struct UiHost {
+     std::function<void()> close_panel;    // InGame: the panel was closed (X, Esc, B, Select)
+     std::function<void()> exit_game;      // quit the program
+     std::function<void()> open_bindings;  // InGame: the engine's controller screen
++    std::function<void(std::string)> go_to;  // "new": start over; else a state file to go on from
++    std::function<void(int)> go_to_level;    // InGame: PortInfo::go_to_level
++    std::function<bool()> level_pictures;    // InGame: some are missing; true while they are being taken
+     std::function<void()> applied;        // after Apply: settings that apply live
+     // The controller bindings file (empty: the engine's default) and, after the Controls tab
+     // rewrote it, a call to make the running game use it.
+@@ -53,6 +56,7 @@ struct UiConfig {
+     const PortInfo* port = nullptr;
+     std::filesystem::path config;   // the game's TOML
+     std::filesystem::path exe_dir;  // frontend/ lives here
++    std::filesystem::path states;   // where the game keeps its state (empty: it does not)
+     std::string version;            // "dreamcomp 0.1.0 · Soulcalibur 0.1.0"
+     // What the platform offers (dreamcomp). A console title (the PS5's) has no window to switch,
+     // no program to open a folder or a page with, and nothing to quit to from inside the game:
+@@ -73,7 +77,7 @@ public:
+ 
+     bool load(Rml::Context* ctx, std::string* error);
+ 
+-    // Screens: "launcher", "settings/<tab>" (general, controls, graphics, sound, mods).
++    // Screens: "launcher", "settings/<tab>" (save, general, controls, graphics, sound, mods).
+     void show(const std::string& screen);
+     static std::vector<std::string> all_screens();
+     std::string screen_name() const;
+@@ -116,6 +120,19 @@ private:
+     std::string page_panel();
+     std::string page_modal() const;
+     std::string tab_general();
++    // Save: a card with a picture for each of the player's own places and for each state the game kept by itself.
++    std::string tab_save();
++    bool level_open(int id) const;
++    std::string level_cards();  // every level the port offers, in the same tab
++    std::string save_footer();
++    int level_now() const;     // PortInfo::level_now, -1 where levels are not offered
++    std::string save_card(const std::string& id, const std::string& file, const std::string& name, int slot);
++    bool has_state() const;
++    bool states_on() const;    // this run, or the one to come, saves and goes on
++    bool can_save() const;     // the game runs and can be saved now
++    bool tab_shown(int t) const;
++    void ask(const std::string& title, const std::string& text, const std::string& yes, const std::string& act, bool danger);
++    void card_action(const std::string& kind);  // "ask-save" or "ask-delete" for the card in focus
+     std::string tab_controls();
+     std::string tab_graphics();
+     std::string tab_sound();
+@@ -178,7 +195,7 @@ private:
+     Rml::Context* ctx_ = nullptr;
+     Rml::ElementDocument* doc_ = nullptr;
+     bool panel_ = false;
+-    int tab_ = 0;
++    int tab_ = 0;  // Save, or Graphics where there is nothing to save
+     std::string panel_from_;  // launcher item to return focus to
+     std::map<std::string, Desc> descs_;
+     struct Row {
+@@ -189,10 +206,16 @@ private:
+     std::uint64_t apply_at_ = 0;       // when a change takes effect; 0: nothing waiting
+     int shown_tab_ = -1;
+     std::string desc_shown_;
++    std::string hinted_;           // Save: the focus the footer's hints were made for
++    Rml::Vector2i seen_size_{0, 0};
++    bool level_pictures_missing_ = false, taking_pictures_ = false;
+ 
+     struct Modal {
+         std::string title, text, extra;
+         bool confirm_quit = false;  // "Quit <game>?" with Quit / Cancel
++        // Any other question: what the first button says and does, and where the focus was.
++        std::string yes, act, from;
++        bool danger = false;
+     };
+     bool modal_open_ = false;
+     Modal modal_;
+@@ -202,6 +225,7 @@ private:
+     std::future<DiscCheck> verify_;
+     bool dialog_open_ = false;
+ 
++    std::map<std::string, std::string> pictures_;  // the pictures shown so far, so that they can be let go
+     std::vector<std::string> pads_;
+     dream::render::Bindings bindings_;
+     bool bindings_loaded_ = false;
+@@ -222,6 +246,8 @@ private:
+     Rml::Input::KeyIdentifier held_ = Rml::Input::KI_UNKNOWN;
+     std::uint64_t repeat_at_ = 0;
+     int stick_x_ = 0, stick_y_ = 0;
++    std::int64_t states_seen_ = 0, levels_seen_ = 0;  // the folders when the cards were drawn
++    std::uint64_t states_checked_ = 0;
+ 
+     std::string toast_;
+     std::uint64_t toast_until_ = 0;
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index 6c45e72..7308e17 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -26,6 +26,15 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#else
++#include <signal.h>
++#include <sys/types.h>
++#endif
+ 
+ #include "dream/render/png.h"
+ #include "dream/render/vk/present.h"
+@@ -172,6 +181,13 @@ struct Overlay::Impl {
+         cv.notify_all();
+         if (worker.joinable())
+             worker.join();
++        if (picture_process) {
++            SDL_KillProcess(picture_process, true);
++            SDL_WaitProcess(picture_process, true, nullptr);
++            SDL_DestroyProcess(picture_process);
++            std::error_code ec;
++            std::filesystem::remove(level_pictures(ctx.states) / "card.tmp", ec);
++        }
+         // Every document owner goes before Rml::Shutdown, which frees the elements: the HUD
+         // editor detaches its listeners from its document when destroyed (a crash on Quit Game
+         // when it outlived the shutdown, 2026-10-06).
+@@ -181,6 +197,97 @@ struct Overlay::Impl {
+             Rml::Shutdown();
+     }
+ 
++    // ---- pictures of the levels (menu thread) ----------------------------------------------------
++    // It works only while the menu is open and the game stands still. Before the game goes on the whole process is
++    // stopped where it is, so that it can take nothing from the game.
++    void hold_pictures(bool hold) {
++        if (!picture_process || hold == pictures_held)
++            return;
++        const auto pid = SDL_GetNumberProperty(SDL_GetProcessProperties(picture_process), SDL_PROP_PROCESS_PID_NUMBER, 0);
++        if (int code = 0; pid <= 0 || SDL_WaitProcess(picture_process, false, &code))
++            return;  // it has ended
++#ifdef _WIN32
++        // Not documented, but there since Windows XP; what debuggers and task managers use.
++        using Call = LONG(WINAPI*)(HANDLE);
++        const HMODULE nt = GetModuleHandleW(L"ntdll.dll");
++        const auto call = reinterpret_cast<Call>(reinterpret_cast<void*>(GetProcAddress(nt, hold ? "NtSuspendProcess" : "NtResumeProcess")));
++        const HANDLE process = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, static_cast<DWORD>(pid));
++        const bool ok = call && process && call(process) >= 0;
++        if (process)
++            CloseHandle(process);
++#else
++        const bool ok = ::kill(static_cast<pid_t>(pid), hold ? SIGSTOP : SIGCONT) == 0;
++#endif
++        std::printf("overlay: pictures of the levels: %s\n", !ok ? "could not be stopped" : hold ? "waiting" : "going on");
++        if (ok)
++            pictures_held = hold;
++        else if (hold)  // then none rather than beside the game; the next menu starts it again
++            SDL_KillProcess(picture_process, true);
++    }
++
++    // One silent run after the other, as long as each brings new ones. True while one is at work.
++    bool take_level_pictures() {
++        int code = 0;
++        if (picture_process && !SDL_WaitProcess(picture_process, false, &code))
++            return true;
++        const auto dir = level_pictures(ctx.states);
++        std::error_code ec;
++        std::filesystem::create_directories(dir, ec);
++        const auto count = std::distance(std::filesystem::directory_iterator(dir, ec), std::filesystem::directory_iterator());
++        if (picture_process) {
++            std::printf("overlay: pictures of the levels: ended with code %d, %td files\n", code, count);
++            SDL_DestroyProcess(picture_process);
++            picture_process = nullptr;
++            if (count <= picture_count)
++                pictures_off = true;  // it brought nothing: not again before the next start of the game
++        }
++        if (pictures_off)
++            return false;
++        // From the present state, which is in a level. Opening the menu saves it; until then the file is an older one.
++        const auto state = ctx.states / "continue.state";
++        if (changed_at(state) < opened_at)
++            return false;
++        const auto run = ctx.picture_run(dir, state);
++        std::vector<const char*> args;
++        for (const auto& a : run)
++            args.push_back(a.c_str());
++        args.push_back(nullptr);
++        const SDL_PropertiesID p = SDL_CreateProperties();
++        SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args.data());
++        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
++        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_NULL);
++        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
++        picture_process = SDL_CreateProcessWithProperties(p);
++        SDL_DestroyProperties(p);
++        picture_count = count;
++        pictures_held = false;
++#ifdef _WIN32
++        // It ends with this program, however that ends (Linux: step_back in core.cpp).
++        if (picture_process) {
++            const auto pid = SDL_GetNumberProperty(SDL_GetProcessProperties(picture_process), SDL_PROP_PROCESS_PID_NUMBER, 0);
++            if (!picture_job && (picture_job = CreateJobObjectW(nullptr, nullptr))) {
++                JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
++                limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
++                SetInformationJobObject(picture_job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
++            }
++            if (const HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
++                AssignProcessToJobObject(picture_job, process);
++                CloseHandle(process);
++            }
++        }
++#endif
++        std::printf("overlay: taking pictures of the levels%s%s\n", picture_process ? "" : ": ", picture_process ? "" : SDL_GetError());
++        pictures_off = !picture_process;
++        return !pictures_off;
++    }
++    SDL_Process* picture_process = nullptr;
++    std::ptrdiff_t picture_count = 0;
++    SDL_Time opened_at = 0;
++    bool pictures_off = false, pictures_held = false;
++#ifdef _WIN32
++    HANDLE picture_job = nullptr;
++#endif
++
+     // ---- hand-over -------------------------------------------------------------------------------
+     void post(std::function<void()> f) {
+         std::lock_guard<std::mutex> lock(q);
+@@ -318,7 +425,7 @@ struct Overlay::Impl {
+             return false;
+         }
+         context = Rml::CreateContext("overlay", Rml::Vector2i(1280, 720));
+-        UiConfig cfg{ctx.settings, ctx.port, ctx.config, ctx.exe_dir, ctx.version};
++        UiConfig cfg{ctx.settings, ctx.port, ctx.config, ctx.exe_dir, ctx.states, ctx.version};
+         cfg.can_window = ctx.can_window;
+         cfg.can_open_external = ctx.can_open_external;
+         cfg.can_quit = ctx.can_quit;
+@@ -335,6 +442,22 @@ struct Overlay::Impl {
+                     dream::host::host_controls().quit();
+             });
+         };
++        host.go_to = [this](std::string from) {
++            close();
++            post([from] {
++                if (const auto& go = dream::host::host_controls().go_to_state)
++                    go(from == "new" ? std::string() : from);
++            });
++        };
++        if (ctx.picture_run)
++            host.level_pictures = [this] { return take_level_pictures(); };
++        host.go_to_level = [this](int id) {
++            close();
++            post([id] {
++                if (port() && port()->go_to_level)
++                    port()->go_to_level(id);
++            });
++        };
+         host.open_bindings = [this] {
+             std::printf("overlay: opening the binding screen\n");
+             close();
+@@ -377,6 +500,7 @@ struct Overlay::Impl {
+     // The HUD editor (F1 outlines, F2 the list): the menu's page hidden, the editor's shown, over
+     // the running game.
+     void open_hud(bool list = false) {
++        hold_pictures(true);
+         if (!init() || !hud) {
+             open = false;
+             hud_mode = false;
+@@ -403,6 +527,7 @@ struct Overlay::Impl {
+             });
+             return;
+         }
++        hold_pictures(false);
+         need_render = true;
+         laid_out = DrawMode{};
+         ui->refresh_pads();
+@@ -411,6 +536,7 @@ struct Overlay::Impl {
+     }
+ 
+     void close() {
++        hold_pictures(true);  // before the game goes on
+         if (hud_mode.exchange(false) && hud) {
+             hud->hide();
+             if (ui)
+@@ -639,6 +765,8 @@ struct Overlay::Impl {
+             if (!esc && !select)
+                 return false;
+             std::printf("overlay: opened by %s\n", esc ? "Escape" : "a pad's Select/Back");
++            SDL_GetCurrentTime(&opened_at);
++            opened_at -= SDL_MS_TO_NS(20);  // the clock of files may lag behind
+             open = true;  // the game's input stops at once; the first image follows
+             shown = Image{};  // never show the panel as it was when last closed
+             {
+diff --git a/src/frontend/soft_render.cpp b/src/frontend/soft_render.cpp
+index e9d16a0..c06f3fb 100644
+--- a/src/frontend/soft_render.cpp
++++ b/src/frontend/soft_render.cpp
+@@ -65,6 +65,25 @@ void SoftRenderer::RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vec
+                  g->vertices[g->indices[i + 2]], translation, tex);
+ }
+ 
++// A picture is seldom shown at its own size: the four texels around the point, by nearness.
++std::uint32_t SoftRenderer::between(const Texture& t, float u, float v) {
++    const float x = std::clamp(u * static_cast<float>(t.w) - 0.5f, 0.0f, static_cast<float>(t.w - 1));
++    const float y = std::clamp(v * static_cast<float>(t.h) - 0.5f, 0.0f, static_cast<float>(t.h - 1));
++    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
++    const int x1 = std::min(x0 + 1, t.w - 1), y1 = std::min(y0 + 1, t.h - 1);
++    const std::uint32_t fx = static_cast<std::uint32_t>((x - static_cast<float>(x0)) * 256.0f);
++    const std::uint32_t fy = static_cast<std::uint32_t>((y - static_cast<float>(y0)) * 256.0f);
++    const auto at = [&](int px, int py) { return t.px[static_cast<std::size_t>(py) * t.w + px]; };
++    const std::uint32_t a = at(x0, y0), b = at(x1, y0), c = at(x0, y1), d = at(x1, y1);
++    std::uint32_t out = 0;
++    for (int sh = 0; sh < 32; sh += 8) {
++        const std::uint32_t top = (a >> sh & 0xFF) * (256 - fx) + (b >> sh & 0xFF) * fx;
++        const std::uint32_t low = (c >> sh & 0xFF) * (256 - fx) + (d >> sh & 0xFF) * fx;
++        out |= ((top * (256 - fy) + low * fy + 32768) >> 16) << sh;
++    }
++    return out;
++}
++
+ void SoftRenderer::triangle(const Rml::Vertex& a, const Rml::Vertex& b, const Rml::Vertex& c,
+                             Rml::Vector2f t, const Texture* tex) {
+     const float ax = a.position.x + t.x, ay = a.position.y + t.y;
+@@ -156,7 +175,7 @@ void SoftRenderer::triangle(const Rml::Vertex& a, const Rml::Vertex& b, const Rm
+                 const float v = w0 * a.tex_coord.y + w1 * b.tex_coord.y + w2 * c.tex_coord.y;
+                 const int tx = std::clamp(static_cast<int>(u * static_cast<float>(tex->w)), 0, tex->w - 1);
+                 const int ty = std::clamp(static_cast<int>(v * static_cast<float>(tex->h)), 0, tex->h - 1);
+-                const std::uint32_t texel = tex->px[static_cast<std::size_t>(ty) * tex->w + tx];
++                const std::uint32_t texel = tex->smooth ? between(*tex, u, v) : tex->px[static_cast<std::size_t>(ty) * tex->w + tx];
+                 const std::uint32_t tr = texel & 0xFF, tg = (texel >> 8) & 0xFF,
+                                     tb = (texel >> 16) & 0xFF, ta = texel >> 24;
+                 src = pack((r * tr + 127) / 255, (g * tg + 127) / 255, (bb * tb + 127) / 255,
+@@ -187,6 +206,7 @@ Rml::TextureHandle SoftRenderer::LoadTexture(Rml::Vector2i& dimensions, const Rm
+     t->w = static_cast<int>(img.width);
+     t->h = static_cast<int>(img.height);
+     t->px = std::move(img.pixels);
++    t->smooth = true;
+     for (auto& p : t->px) {  // to premultiplied
+         const std::uint32_t al = p >> 24;
+         p = pack(((p & 0xFF) * al + 127) / 255, (((p >> 8) & 0xFF) * al + 127) / 255,
+diff --git a/src/frontend/soft_render.h b/src/frontend/soft_render.h
+index 89b6866..6a2dc69 100644
+--- a/src/frontend/soft_render.h
++++ b/src/frontend/soft_render.h
+@@ -43,7 +43,9 @@ private:
+     struct Texture {
+         int w = 0, h = 0;
+         std::vector<std::uint32_t> px;  // premultiplied RGBA
++        bool smooth = false;            // a picture, not the letters
+     };
++    static std::uint32_t between(const Texture& t, float u, float v);
+     void triangle(const Rml::Vertex& a, const Rml::Vertex& b, const Rml::Vertex& c,
+                   Rml::Vector2f t, const Texture* tex);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

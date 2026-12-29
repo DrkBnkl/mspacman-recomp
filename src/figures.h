@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "dream/runtime/mem/dc_memory.h"
+#include "dream/runtime/state.h"
 
 namespace mspacman {
 
@@ -41,6 +42,11 @@ public:
         id_ = id;
     }
     void forget() { id_ = 0; }
+    void state(dream::StateIo& io) {
+        if (io.saving() && !id_)
+            state_.clear();  // gilt nicht mehr, soll den Spielstand nicht aufblaehen
+        io(state_, pieces_, id_, fresh_, placed_);
+    }
     std::uint32_t id() const { return id_; }
 
     // Zeichnet den Bereich mit allem, was darin lebt. away: Lage gegenueber dem eigenen; move: Das Spiel hat

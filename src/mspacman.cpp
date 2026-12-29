@@ -1,6 +1,7 @@
 // Ms. Pac-Man Maze Madness (USA, T1404N): was dieser Port dreamcomp ueber das Spiel mitteilt.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdlib>
 #include <iterator>
@@ -10,6 +11,7 @@
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
 #include "dream/runtime/sh4/abi.h"
+#include "dream/runtime/state.h"
 #include "dream/runtime/system.h"
 #include "aside.h"
 #include "new_maze.h"
@@ -44,8 +46,8 @@ constexpr dreamcomp::PortInfo::Cheat kCheats[] = {
     {"cheat_lives", "Endless lives",
      "A cheat: losing a life no longer costs one. The number of lives is part of the saved game."},
     {"all_levels", "All levels open",
-     "A cheat: on the screen with the planets, every level can be chosen at once, without finishing the "
-     "ones before it or collecting stars. What you play still counts for its own level."},
+     "A cheat: on the screen with the planets and in the tab Save, every level can be chosen at once, without "
+     "finishing the ones before it or collecting stars. What you play still counts for its own level."},
     {"random_levels", "Random levels",
      "Rebuilds the mazes of the adventure: dots lie elsewhere and some paths are closed, but every dot "
      "can still be reached. Each number is a different set of mazes; the same number always gives the "
@@ -72,10 +74,24 @@ std::int32_t full_energy(dream::Memory& m) {
     return in_ram(game) ? static_cast<std::int16_t>(m.read16(game + 22)) : 0;
 }
 
+// Was sich der Port von einem Bild zum naechsten merkt, ausser g_neighbours und g_pacman. Steht im gesicherten
+// Zustand (keep_state): Neues gehoert hier hinein, nicht in eine static-Variable.
+struct Kept {
+    std::uint32_t recovered = 0;               // Uhr, als zuletzt Energie zurueckkam
+    std::uint32_t lives = 0;
+    unsigned away = 0;                         // Bilder, seit die Figur nicht mehr im Level ist
+    std::array<std::uint32_t, 16> owner{};     // Plaetze der neuen Labyrinthe
+    std::uint32_t turn = 0;
+    bool moved = false;                        // Das Spiel hat seine Figuren seit dem letzten Zeichnen bewegt.
+    bool entering = false, busy = false, inside = false;  // draw_level
+    std::uint32_t own = 0, copy = 0;
+    std::array<std::uint32_t, 3> view{}, shifted{};
+} g_kept;
+
 // Langsam zurueckkehrende Energie, nur im laufenden Level (nicht in der Pause).
 void recover_energy(dream::Memory& m, bool playing, bool on) {
     constexpr std::uint32_t kEvery = 450;
-    static std::uint32_t last = 0;
+    std::uint32_t& last = g_kept.recovered;
     const std::uint32_t now = m.read32(kTicks), player = m.read32(kPlayer);
     const std::int32_t full = full_energy(m);
     const std::int32_t energy = in_ram(player) ? static_cast<std::int16_t>(m.read16(player + 376)) : 0;
@@ -110,8 +126,8 @@ bool expansion() {
 }
 std::uint32_t maze_room(dream::Memory& m, std::uint32_t at) {
     const std::uint32_t level = m.read32(at > 0x8C1E3214 ? 0x8C23BBA4 : 0x8C23B51C);  // Kennung des Bereichs auf diesem Platz
-    static std::array<std::uint32_t, 16> owner{};
-    static std::size_t turn = 0;
+    auto& owner = g_kept.owner;
+    std::uint32_t& turn = g_kept.turn;
     if (!expansion())
         return 0;
     auto it = std::find(owner.begin(), owner.end(), level);
@@ -124,13 +140,15 @@ mspacman::PacManPlayer g_pacman;
 bool g_play_pacman = false;
 dream::gdrom::Disc* g_disc = nullptr;
 
+void watch_level(dream::Memory& m);
+
 // Bei den Leben wird nur ein Verlust zurueckgenommen, damit ein anderer Spielstand oder ein neues
 // Spiel seine eigenen Werte behaelt. Einzige Ausnahme: Ohne Reserve waere der naechste Tod das
 // Spielende, darum wird aus 0 Leben 1.
 void on_vblank(dream::System& sys, dreamcomp::Settings& settings) {
     g_fix_effects = dreamcomp::soft_effects();
-    static std::uint32_t lives = 0;
-    static unsigned away = 0;  // Bilder, seit die Figur nicht mehr im Level ist
+    std::uint32_t& lives = g_kept.lives;
+    unsigned& away = g_kept.away;
     auto& m = sys.memory;
     // Nur im Level zeigt der Bereichskopf der Figur in den Speicher.
     const bool playing = (m.read32(0x8C240574) >> 24) == 0x8C;
@@ -160,6 +178,125 @@ void on_vblank(dream::System& sys, dreamcomp::Settings& settings) {
             m.write32(0x8C23ED08, 1);
     }
     lives = m.read32(0x8C23ED08);
+    watch_level(m);
+}
+
+// Level neu beginnen oder waehlen (Menue, Reiter Save). Beides geht den Weg des Spiels: "Exit Stage" des Pausenmenues
+// fuehrt zur Weltkugel, und die startet das Level, das im Spielstand als laufendes steht (+20).
+constexpr std::uint32_t kPauseTask = 0x8C0B4940, kGlobeTask = 0x8C0D0A40;
+constexpr std::uint32_t kPlayers = 0x8C23EEE0;   // 16 Bit
+constexpr std::uint32_t kLeave = 0x8C15F09C;     // ungleich 0: Das laufende Level endet
+constexpr std::uint32_t kTimeTrial = 0x8C240648;  // 16 Bit
+constexpr std::uint32_t kEnding = 0x00470001;    // Abspann; "Exit Stage" fuehrt dort zum Titel
+// Das Ziel eines Sprungs, solange das alte Level abgebaut wird: im Kopf der Disc, den nach dem Start niemand mehr liest.
+// Im Speicher des Spiels, damit auch ein Stand aus diesem Augenblick dort ankommt.
+constexpr std::uint32_t kTravelMark = 0x8C0082FC, kTravelMagic = 0x54560000;
+constexpr unsigned kPatience = 1800;             // Bilder, die auf das Ende einer Szene gewartet wird
+struct Travel {
+    std::atomic<int> to{-1};     // gewuenschtes Level, -1: keins
+    std::atomic<int> now{-1};    // laufendes Level, wenn eine Wahl gerade geht
+    std::array<std::atomic<std::uint32_t>, 24> record{};  // drei Sterne und "geschafft" je Level
+    std::atomic<std::uint32_t> open{0};  // ein Bit je Level: wie weit der Spieler gekommen ist
+    std::atomic<int> shown{0};   // siehe PortInfo::level_shown
+    std::atomic<bool> tour{false};  // nur fuer die Levelbilder: shown wird gefuehrt, Filme vor den Leveln fallen aus
+    unsigned waited = 0;
+    bool again = false;          // dasselbe Level: ohne die Filme davor
+} g_travel;
+
+// Nummern der Tabelle kLevels, Namen wie auf der Weltkugel. Die letzten ein bis zwei je Welt sind Bonusrunden.
+constexpr dreamcomp::PortInfo::Level kLevelList[] = {
+    {2, "World 1", "Cleopactra"},
+    {3, "World 1", "Mummy Dearest"},
+    {4, "World 1", "Temple of Dots"},
+    {18, "World 1", "Sand Witch"},
+    {5, "World 2", "Crystal Caves"},
+    {7, "World 2", "Pacfooticus Stompicus"},
+    {8, "World 2", "Freezer Burn"},
+    {6, "World 2", "Slip Sliding Away"},
+    {19, "World 2", "Boulder Over"},
+    {9, "World 3", "Pac Ping Harbor"},
+    {10, "World 3", "Year of the Pac"},
+    {12, "World 3", "Pac Crackle Pop"},
+    {11, "World 3", "Pier Pressure"},
+    {20, "World 3", "Out to Launch"},
+    {13, "World 4", "Haunted Halloween"},
+    {15, "World 4", "Creature Feature"},
+    {16, "World 4", "Watch Your Pac"},
+    {14, "World 4", "Shock Therapy"},
+    {21, "World 4", "Bats a Wrap"},
+    {17, "Finale", "Gobblin", 800},
+    {22, "Finale", "Mesmerelda", 800},
+};
+
+// Ein Spiel fuer eine Person, weder Demo noch Abspann.
+bool can_travel(dream::Memory& m) {
+    const std::uint32_t area = m.read32(0x8C151FFC);
+    return m.read16(kPlayers) == 1 && !m.read32(kDemo) && in_ram(m.read32(kGame)) && !(in_ram(area) && m.read32(area + 8) == kEnding);
+}
+// Die Regel der Weltkugel (0x8C0D0A40): Sie blaettert vom ersten Level an der Reihe nach weiter, ueber eines hinweg nur,
+// wenn es geschafft ist oder hoechstens 19 Sterne verlangt, also eine Bonusrunde ist. Starten laesst sich ein Level mit
+// genug Sternen; das vorletzte (-1) mit allen vier Edelsteinen.
+std::uint32_t open_levels(dream::Memory& m, std::uint32_t game, int now) {
+    const auto done = [&](std::uint32_t id) { return m.read8(game + 24 + 16 * id + 3) != 0; };
+    int stars = 0, gems = 0;
+    for (std::uint32_t i = 0; i < 27 * 3; ++i)
+        stars += m.read8(game + 24 + 16 * (i / 3) + i % 3) != 0;
+    for (std::uint32_t i = 0; i < 4; ++i)
+        gems += static_cast<std::int8_t>(m.read8(game + 460 + i)) > 0;
+    std::uint32_t open = now >= 0 && now < 32 ? 1u << now : 0;
+    bool shown = true;
+    for (std::uint32_t id = 2; id <= 22; ++id) {
+        // Nicht aus der Tabelle: Der Cheat aendert dort die -1.
+        const int needed = id == 17 ? -1 : static_cast<int>(m.read32(kLevels + 28 * id + 16));
+        if (done(id) || (shown && (needed < 0 ? gems > 3 : stars >= needed)))
+            open |= 1u << id;
+        shown = shown && (done(id) || (needed > 0 && needed < 20));
+    }
+    return open;
+}
+void watch_level(dream::Memory& m) {
+    if (const std::uint32_t mark = m.read32(kTravelMark); (mark & 0xFFFF0000) == kTravelMagic && g_travel.to < 0)
+        g_travel.to = static_cast<int>(mark & 0xFF);
+    const std::uint32_t task = m.read32(kTask);
+    int now = -1;
+    if ((task == kLevelTask || task == kPauseTask || task == kGlobeTask) && can_travel(m)) {
+        const std::uint32_t game = m.read32(kGame);
+        now = m.read8(game + 20);
+        for (std::uint32_t i = 0; i < g_travel.record.size(); ++i)
+            g_travel.record[i] = m.read32(game + 24 + 16 * i);
+        g_travel.open = open_levels(m, game, now);
+    }
+    g_travel.now = now;
+}
+std::string level_note(int id) {
+    const std::uint32_t record = g_travel.record[static_cast<std::size_t>(id)];
+    int stars = 0;
+    for (int i = 0; i < 3; ++i)
+        stars += (record >> (8 * i) & 0xFF) != 0;
+    return !(record >> 24) ? std::string() : stars ? std::to_string(stars) + (stars == 1 ? " star" : " stars") : std::string("Done");
+}
+int level_shown() {
+    g_travel.tour = true;
+    return g_travel.to < 0 ? g_travel.shown.load() : 0;
+}
+void go_to_level(int id) {
+    g_travel.shown = 0;
+    g_travel.to = id;
+}
+
+void keep_state(dream::System& sys, dream::StateIo& io) {
+    io.section("mspacman");
+    io(g_kept, g_matrix, g_subject, g_level_view);
+    // Einstellungen: gelten bis zum naechsten on_vblank, das die jetzigen setzt.
+    io(g_squeeze, g_fix_effects, g_half_damage, g_no_damage, g_all_levels, g_random, g_new, g_play_pacman);
+    if (!io.saving()) {
+        g_travel.to = -1;
+        g_travel.again = false;
+        g_memory = &sys.memory;
+        g_disc = sys.disc;
+    }
+    g_pacman.state(io);
+    g_neighbours.state(io, sys.disc);
 }
 
 const dreamcomp::PortInfo kInfo = [] {
@@ -185,7 +322,18 @@ const dreamcomp::PortInfo kInfo = [] {
     p.effects_stream = 2048;  // der Effektstrom; Videos nutzen einen mit 8192
     p.cheats = kCheats;
     p.cheat_count = std::size(kCheats);
+    p.levels = kLevelList;
+    p.level_count = std::size(kLevelList);
+    p.level_now = [] { return g_travel.now.load(); };
+    p.level_note = &level_note;
+    p.go_to_level = &go_to_level;
+    p.level_shown = &level_shown;
+    p.level_open = [](int id) { return (g_travel.open >> id & 1) != 0; };
+    p.open_levels = "all_levels";
     p.on_vblank = &on_vblank;
+    p.rest_lo = 0x8C03B81A;  // wartet auf das naechste Bild, siehe wait_frame
+    p.rest_hi = 0x8C03B840;
+    p.state = &keep_state;
     return p;
 }();
 dreamcomp::RegisterPort g_register(kInfo);
@@ -269,17 +417,20 @@ DC_HOOK_ENTRY(load_area) {
            g_neighbours.loading(*g_memory, m, c.r[4], c.r[5], dream::mem::DcMemory::kExpansionBase + kCopyRoom, path);
 }
 // Bewegt alle Figuren, einmal je Bild und nicht in der Pause.
-bool g_moved = false;
 DC_HOOK_ENTRY(move_objects) {
-    g_moved = true;
+    g_kept.moved = true;
     return false;
 }
 // Zeichnet den eigenen Bereich. Vorher kommen auf demselben Weg die Kopien der Nachbarn.
 DC_HOOK_ENTRY(draw_level) {
     constexpr std::uint32_t kLevel = 0x8C23C248, kView = 0x8C18B418;  // Level-Objekt, Kameramatrix
-    static bool entering = false, busy = false, inside = false;
-    static std::uint32_t own = 0, copy = 0;
-    static std::array<std::uint32_t, 3> view{}, moved{};
+    auto& entering = g_kept.entering;
+    auto& busy = g_kept.busy;
+    auto& inside = g_kept.inside;
+    auto& own = g_kept.own;
+    auto& copy = g_kept.copy;
+    auto& view = g_kept.view;
+    auto& moved = g_kept.shifted;
     // Nur zuruecknehmen, was noch von hier stammt: Nach einem Aufgabenwechsel kann das Spiel laengst einen
     // anderen Bereich oder eine neue Kamera eingetragen haben.
     const auto restore = [&] {
@@ -305,7 +456,7 @@ DC_HOOK_ENTRY(draw_level) {
     const std::uint32_t area = m.read32(0x8C151FF0);
     if (g_squeeze == 1.0f || m.read32(kTask) != kLevelTask || m.read32(kDemo) || !in_ram(area) || m.read32(kLevel) != area + m.read32(area + 32))
         return false;
-    const bool move = std::exchange(g_moved, false);
+    const bool move = std::exchange(g_kept.moved, false);
     g_neighbours.draw(m, [&](std::uint32_t level, const std::array<float, 3>& away, mspacman::Figures* alive) {
         if (alive) {  // Bereich samt Figuren. Fuer das Spiel vergeht dabei keine Zeit.
             inside = true;
@@ -372,11 +523,87 @@ DC_HOOK_ENTRY(area_setup) {
 // seines Eintrags im Spielstand), Starten nur mit genug Sternen. Der Spielstand selbst bleibt unberuehrt:
 // Nur diese Abfragen bekommen eine andere Antwort.
 DC_HOOK_ENTRY(level_record) {
+    if (c.pr == 0x8C0F1774 && std::exchange(g_travel.again, false)) {  // Ein geschafftes Level beginnt ohne Film.
+        c.r[0] = kLevels + 2 * 28 + 20 - 3;
+        return true;
+    }
     if (!g_all_levels || c.pr != 0x8C0D0AB2)
         return false;
     if (m.read8(m.read32(kGame) + 20) >= kLastLevel)
         return false;
     c.r[0] = kLevels + 2 * 28 + 20 - 3;  // dort steht bei +3 eine 1
+    return true;
+}
+// Verlaesst das laufende Level wie "Exit Stage": Musik aus, Figuren und Bereiche weg, die Hauptschleife endet.
+// Der zweite Aufruf laedt nach und wartet dabei auf Bilder. Er kehrt dann nicht hierher zurueck, sondern gleich zum
+// Aufrufer der Aufgabe, darum steht er zuletzt; im naechsten Bild beendet leaving() die Schleife.
+static bool leave_level(dream::sh4::Ctx& c, dream::Memory& m) {
+    if (!can_travel(m)) {
+        g_travel.to = -1;
+        return false;
+    }
+    m.write32(kTravelMark, kTravelMagic | static_cast<std::uint32_t>(g_travel.to));
+    dream::sh4::call_indirect(c, m, 0x8c0b5180);
+    dream::sh4::call_indirect(c, m, 0x8c0f23c0);
+    c.r[0] = 1;
+    return true;
+}
+static bool leaving(dream::sh4::Ctx& c, dream::Memory& m) {
+    if (!m.read32(kLeave))
+        return false;
+    c.r[0] = 1;
+    return true;
+}
+// Laesst das Spiel gerade eine Pause zu? In Szenen und Dialogen nicht.
+static bool may_pause(dream::sh4::Ctx& c, dream::Memory& m) {
+    const std::uint32_t pr = c.pr;
+    dream::sh4::call_indirect(c, m, 0x8c0b5600);
+    c.pr = pr;
+    return c.r[0] != 0;
+}
+DC_HOOK_ENTRY(level_task) {
+    if (g_travel.to < 0) {
+        if (g_travel.tour)
+            g_travel.shown = may_pause(c, m) ? 2 : 1;
+        return false;
+    }
+    if (leaving(c, m))
+        return true;
+    if (!may_pause(c, m)) {
+        if (++g_travel.waited > kPatience)
+            g_travel.to = -1, g_travel.waited = 0;
+        return false;
+    }
+    return leave_level(c, m);
+}
+DC_HOOK_ENTRY(pause_task) {
+    if (g_travel.to < 0)
+        return false;
+    if (leaving(c, m))
+        return true;
+    dream::sh4::call_indirect(c, m, 0x8c0a2360);
+    return leave_level(c, m);
+}
+// Waehlt auf der Weltkugel sofort, ohne sie zu zeigen: dieselben Werte, die 0x8C0D0B84 beim Start eintraegt.
+DC_HOOK_ENTRY(globe_task) {
+    const int to = g_travel.to;
+    if (to < 0 || m.read32(0x8C1752B4) || !can_travel(m))
+        return false;
+    g_travel.to = -1;
+    g_travel.waited = 0;
+    m.write32(kTravelMark, 0);
+    const std::uint32_t at = kLevels + 28 * static_cast<std::uint32_t>(to), game = m.read32(kGame);
+    g_travel.again = m.read8(game + 20) == to;
+    if (!g_travel.again)
+        m.write16(kTimeTrial, 0);
+    g_travel.again = g_travel.again || g_travel.tour;
+    g_travel.shown = 0;
+    m.write8(game + 20, static_cast<std::uint8_t>(to));
+    m.write32(0x8C240624, m.read32(at + 8));
+    m.write32(0x8C243300, m.read32(at + 8));
+    m.write32(0x8C24333C, static_cast<std::uint32_t>(m.read16(at + 4)) << 16 | m.read16(at + 6));
+    m.write32(kTask, kLevelTask);
+    c.r[0] = 1;
     return true;
 }
 DC_HOOK_ENTRY(count_stars) {
@@ -577,7 +804,7 @@ static std::uint32_t idleRounds(const dream::sh4::Ctx& c, const dream::Memory& m
         return 0;
     return static_cast<std::uint32_t>(std::min<std::uint64_t>((c.next_event - c.cycles + 1) / period, 1u << 24));
 }
-DC_HOOK_ENTRY(wait_frame) {  // Schleife 0x8C03B81A: [r15] zeigt auf den Zaehler bis zum Abbruch, [r15+4] auf den Bildzaehler
+DC_HOOK_ENTRY(wait_frame) {
     if (c.pr != 0x8C03B81E || c.r[4] != 7 || m.read32(0x8C2DD420 + 7 * 8) != 0x8C03E7E0 || m.read32(m.read32(c.r[15] + 4)) != c.r[14])
         return false;
     const std::uint32_t counter = m.read32(c.r[15]), left = m.read32(counter);

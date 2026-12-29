@@ -73,7 +73,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | 0.2.4 played on a Deck, and measured there with a recorded game |
+| **Steam Deck** | Nothing else | 0.3.0 played on a Deck; speed measured there with a recorded game (0.2.4) and in a level (0.3.0) |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
@@ -110,7 +110,24 @@ AppImage, the game starts directly in full screen, without the start window.
 for your disc image and starts the game with it; the main settings can be changed on the game's page. Settings and the memory card then lie in the launcher's folder for the
 game (`recompdata`), not in the usual one; the two are separate.
 
-Settings and saved games are kept here:
+**Continue where you stopped:** the game saves itself completely every ten seconds, when you open the menu and when you
+quit. "Continue" (or simply the next start) goes on at exactly that point, even in the middle of a level; "Start Over"
+begins afresh. The console's memory card works beside it as always. After an update an old point may no longer fit; the game
+then starts normally, and the memory card is not affected.
+
+**Save anywhere:** the menu's first tab, "Save", has five places of your own and five earlier points the game keeps by
+itself, each with a picture. Choose an empty place to save, a full one to go back there; saving over one and deleting ask
+first. Below them are all levels, bonus rounds included: choose one to go straight there. Levels you have not
+reached yet are grey, by the same rule as on the screen with the planets; the cheat "All levels open" in the tab Game opens
+them all. "Restart level" begins the current
+level again, "Start over" begins the game from its opening films. Levels and restart are there while you play alone.
+
+The pictures of the levels are not part of this program. The first time you open the tab in a level, it takes them from your
+own disc: a second, invisible run of the game visits each level once, for a minute or two. It works only while the menu is open;
+while you play it is stopped completely. Next time it goes on with the pictures that are missing. They are
+kept in `levels` beside the saved points; your memory card and saved points are not touched.
+
+Settings, the memory card and the saved points (`states`) are kept here:
 
 - macOS: `~/Library/Application Support/dreamcomp/mspacman/`
 - Steam Deck, Linux: `~/.config/dreamcomp/mspacman/`
@@ -174,7 +191,7 @@ Building needs no disc, and the built programs contain no game code or game data
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 28 patches from `patches/`, fetches the C
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 29 patches from `patches/`, fetches the C
    compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
    libchdr, which the disc tools for development use:
 

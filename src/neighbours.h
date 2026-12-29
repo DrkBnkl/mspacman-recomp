@@ -294,6 +294,22 @@ public:
         return back_ && m.read32(slot(m) + 8) != cover_ && level == at + m.read32(at + 32);
     }
 
+    // Fuer das Weiterspielen. Was aus den Dateien der Disc stammt, wird beim Laden wieder daraus gelesen.
+    void state(dream::StateIo& io, dream::gdrom::Disc* disc) {
+        std::uint32_t here = file_of(here_);
+        std::array<std::uint32_t, 2> side{file_of(side_[0]), file_of(side_[1])};
+        io(matrix_, here, side, overlap_, gap_, copy_, id_, own_, last_, back_, cover_, bare_, ready_, from_, valid_, seen_);
+        for (Figures& f : figures_)
+            f.state(io);
+        if (io.saving())
+            return;
+        known_.clear();
+        const auto again = [&](std::uint32_t file) { return disc && file != ~0u ? load(*disc, file) : nullptr; };
+        here_ = again(here), side_ = {again(side[0]), again(side[1])};
+        if (valid_ && !here_)
+            valid_ = false;
+    }
+
     float next() const { return gap_[1]; }
     float previous() const { return gap_[0]; }
 
@@ -446,6 +462,12 @@ private:
             gap_[side] = side_[side] ? gap(matrix_, *side_[side], here_->at) : kFar;
     }
 
+    std::uint32_t file_of(const Area* area) const {
+        for (const auto& [file, a] : known_)
+            if (&a == area)
+                return file;
+        return ~0u;
+    }
     const Area* load(dream::gdrom::Disc& disc, std::uint32_t file) {
         auto [it, added] = known_.try_emplace(file);
         if (added) {

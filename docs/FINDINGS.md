@@ -5,6 +5,7 @@
 - **Linux, Steam Deck** (2026-12-25): `scripts/build-linux.sh` creates the AppImage `dist/MsPacMan-Linux-x86_64.AppImage`, which needs glibc 2.36.
   Tested in an x86-64 Debian container (Rosetta, software Vulkan). An earlier version, still a folder, was played on a real Deck.
   Version 0.2.4 was measured on a real Deck in desktop mode, see "Steam Deck: measured", and then played there by hand without complaints.
+  Version 0.3.0 was played there by hand too, without complaints.
 - **RecompLauncher** (2026-12-25): the packages contain `recomplauncher.json`. With `RECOMPLAUNCHER_DATA` set, settings, memory card,
   key bindings and graphics cache (`cache/`) go to that folder. The launcher writes `settings.ini` as `key=value`; the game reads it. A wrong
   disc ends with exit code 20 there, 3 otherwise. Checked by hand in the launcher's way, not with the launcher itself.
@@ -111,7 +112,8 @@ Measured with `--write-hash`, `--rtc-seed 1000000`, fixed keys, 6,000 frames: ti
 - Endless lives: `on_vblank` in `src/mspacman.cpp` only takes back losses. The game subtracts the life only after the character has been removed from the level (8C240574 invalid). Player 1 only.
 - Level selection (globe with the planets, task 0x8C0D0A40): table 0x8C156940, 28 bytes per level, entry 2 is the first one.
   +4 world and section, +8 and +12 times, +16 stars required (-1: four gems), +24 points. Saved game (pointer 8C23EEE8):
-  +20 current level, from +24 16 bytes per level (three stars, "completed", time, points). 0x8C09BBA0 records the completion there.
+  +20 current level, from +24 16 bytes per level (three stars, "completed", time, points), +460 four gems. Paging goes from
+  one entry to the next: past a level only if it is completed or requires 1 to 19 stars. `open_levels` repeats this rule for the menu. 0x8C09BBA0 records the completion there.
 - "All levels open": paging on checks "completed" of the level shown, starting checks the number of stars. Only these queries get
   a different answer; the saved game is not touched. Tested: seven levels started, +20 is correct each time, the card is
   byte-identical afterwards, and without the cheat everything stays locked. Not tested: finishing a level chosen this way and saving.
@@ -403,6 +405,44 @@ computes correctly; the flaw is in the original code of the Dreamcast version:
   equal steps: narrower range of focus, blur up to 2.2 times as large, deeper contact shadows, and from Medium on also
   shadows cast by a lamp (16 steps through the depth image), more contrast, darker corners. Computing time of the steps: not yet measured.
 - Flicker (second difference of consecutive frames while running): Original 15.3, Miniature 11.5, Toy 7.0.
+
+## Continuing where the player stopped
+- The game waits for the next frame in the loop 0x8C03B81A. There nothing of the port and no exception handler is on the stack,
+  so the state of the console says everything; `run_guest` enters at that address as after a task switch.
+- Saved are memory, video and sound memory, all devices with their registers and deadlines, and what the port remembers
+  (`keep_state` in src/mspacman.cpp). Values the port keeps from frame to frame belong in `Kept`, not into static variables;
+  whoever changes their meaning raises `state_version`. Their size is noticed by itself.
+- Not saved: the pads, the picture's textures (read again), the clock (shows the present), files of neighboring areas (read again).
+- Proof: `scripts/test.sh` continues from three saved states (globe, while loading, first level); every frame has the same memory
+  accesses and clock as in the continuous run. By hand also with all help switched on and with "Play all original".
+- 34 MB, about 4 MB packed. The copy is made while the game waits: 1 to 5 ms on the M1; packing and writing run on another thread.
+  Steam Deck, 40 seconds in the first level with five saves: 3.6 ms at most, no frame over 20 ms, no gap in the sound.
+  A Deck and Windows (Wine) continue with the same result as the continuous run there.
+- While loading a level the game does not reach the loop for about half a second; a save waits for that.
+- A picture (320x200, PNG) may stand behind the state in the same file: PNG, its length, the mark `DCPICTR1`. States without one load too.
+
+## Leaving a level, going to another
+- The loop 0x8C066C40 calls the task at 0x8C15265C every frame and ends when it returns nonzero while 0x8C15F09C is set.
+  Tasks: level 0x8C0B5B20, pause 0x8C0B4940, globe 0x8C0D0A40.
+- "Exit Stage" is 0x8C0A2360 (text away), 0x8C0B5180 (music off), 0x8C0F23C0 (clears up, sets 0x8C15F09C). The last one waits
+  for frames; called from a hook it returns straight to the caller of the task, not to the hook.
+- 0x8C0F1740 then shows the globe. Confirming writes the level's time (table + 8) to 0x8C240624 and 0x8C243300, world and section
+  to 0x8C24333C and the level task to 0x8C15265C. A level not yet marked as completed gets its film first (0x8C0F1774).
+- 0x8C0B5600 says whether the game may pause now: not in scenes, dialogs and the first 300 frames. A jump waits for that, 30 s at most.
+- Table 0x8C156940, 28 bytes per level (+4 world, section; +8 time). Saved game at 0x8C23EEE8: +20 current level, +24 16 bytes per
+  level (three stars, completed). Order of the levels: 2-4, 18; 5, 7, 8, 6, 19; 9, 10, 12, 11, 20; 13, 15, 16, 14, 21; 17, 22.
+  22 is the final fight, 23 the credits.
+- The target of a jump lies at 0x8C0082FC (header of the disc, unused after the start) until the globe has taken it, so a state
+  saved in between arrives there too.
+- The disc has one symbol per world but no pictures of the levels, so the program takes them itself (`--level-pictures`): 45
+  frames after the game first allows a pause. The two levels of the finale open with a scene that waits for a button; theirs
+  are taken 800 frames into it. All 21 in one run: about 25 s on a Deck, on an M1 about as long to 80 s when it is busy.
+- That run works only while the menu is open and is stopped as a whole before the game goes on. Deck, 0.3.0 in the first level with
+  a stopped run beside it: p99 16.73 ms, no late frame outside the menu. M1, four runs with and four without it at the same time:
+  equally late (811 and 817 ms in all). macOS cannot end a stopped process with its parent, so a small second one watches the game.
+- Windows, checked under Wine: 21 pictures, the run stands still while the game is played. `std::filesystem` gives whole seconds for the
+  time of a file in the Windows build, so the state just saved looked older than the opened menu; `changed_at` asks SDL instead.
+  Under Rosetta the resumed run sometimes ends with "invalid gdt selector index", an error of Rosetta; the game then starts it again.
 
 ## Notes
 - Hooks at the exit (`@exit`) do not run if the function switches tasks in between and is continued later.
