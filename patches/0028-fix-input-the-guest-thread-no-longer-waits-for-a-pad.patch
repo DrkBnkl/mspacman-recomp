@@ -1,0 +1,557 @@
+From fa855712e324ee48759cac0ae894f5e9032956fb Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 09:23:07 +0100
+Subject: [PATCH] fix(input): the guest thread no longer waits for a pad's
+ driver
+
+- SDL's Steam Deck driver holds SDL's joystick lock for 3 to 8 ms every few frames. The guest thread asked SDL
+  for the pads after its pacing sleep and waited along: about 3 % of the frames came late
+- Only the window's thread talks to SDL about pads now (PadReader): it reads their state and sends the rumble,
+  the guest thread copies the last state
+- pump_events() no longer holds its queue's lock while SDL looks for events
+- render.pads tests it with SDL's virtual pads and a driver that blocks
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |   1 +
+ engine/render/CMakeLists.txt                  |  10 ++
+ engine/render/include/dream/render/vk/pads.h  |  47 ++++++
+ .../render/include/dream/render/vk/window.h   |  12 +-
+ engine/render/src/vk/pads.cpp                 |  58 +++++++
+ engine/render/src/vk/window.cpp               |  67 +++++---
+ engine/render/tests/test_pads.cpp             | 158 ++++++++++++++++++
+ 7 files changed, 329 insertions(+), 24 deletions(-)
+ create mode 100644 engine/render/include/dream/render/vk/pads.h
+ create mode 100644 engine/render/src/vk/pads.cpp
+ create mode 100644 engine/render/tests/test_pads.cpp
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 3fb65cd..522a69e 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -129,3 +129,4 @@ None yet.
+ | 2026-12-24 | `engine/jit/` (new), `engine/CMakeLists.txt`, `engine/cmake/DreamAddGame.cmake`, `engine/translator/src/game.cpp`, `engine/translator/include/dream/translator/game.h`, `engine/translator/src/main.cpp`, `engine/translator/src/emit/emit.cpp`, `engine/runtime/include/dream/runtime/sh4/abi.h`, `engine/runtime/src/sh4/abi_bare.cpp`, `engine/runtime/src/devinterp/*.cpp`, `engine/runtime/boot/boot_main.cpp` | `DREAM_JIT`: the executable translates the boot file from the player's disc at start and compiles it in memory with TinyCC (`docs/start-time-translation.md`); the emitter shares its analysis between passes (same output, half the time) | A port's executable then holds no code of the game | not offered yet |
+ | 2026-12-26 | `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/runtime/include/dream/runtime/maple/maple.h`, `engine/runtime/src/maple/maple.cpp`, `engine/runtime/boot/boot_main.cpp` | Every pad keeps its seat (player) while others come and go, and gets it back when it reconnects (serial number, else model). While seat 1 is empty, the next pad drives player 1 as well. When player 1's pad drops out of a game with several pads, port A stops answering for half a second (`Bus::unplug`), so the title pauses | Pads were numbered by the list of connected ones: one pad dropping out for a moment gave every player another character | not offered yet |
+ | 2026-12-28 | `engine/jit/tinycc.patch` (new), `engine/jit/src/jit.cpp`, `engine/runtime/include/dream/runtime/memory.h`, `engine/runtime/include/dream/runtime/mem/dc_memory.h`, `docs/start-time-translation.md` | TinyCC keeps the guest registers and the memory object in host registers (ARM64, x86-64); an access to main memory needs one comparison (`fast_read_limit`, `fast_write_limit`) | The translated game takes clearly less time on the CPU; what it computes is unchanged | not offered yet |
++| 2026-12-29 | `engine/render/include/dream/render/vk/pads.h` (new), `engine/render/src/vk/pads.cpp` (new), `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/render/CMakeLists.txt`, `engine/render/tests/test_pads.cpp` (new) | With a guest thread, only the window's thread reads the pads and sends rumble; `Window::poll()` copies the last state. `pump_events()` no longer holds its queue's lock while SDL looks for events | SDL's Steam Deck driver holds the joystick lock for 3 to 8 ms every few frames; the guest thread waited and about 3 % of the frames came late (4 of 9299 now) | not offered yet |
+diff --git a/engine/render/CMakeLists.txt b/engine/render/CMakeLists.txt
+index 276304b..4b8cb5e 100644
+--- a/engine/render/CMakeLists.txt
++++ b/engine/render/CMakeLists.txt
+@@ -81,6 +81,7 @@ add_custom_target(dream_render_shaders DEPENDS ${_spv_headers})
+ add_library(dream_render_vk STATIC
+   src/vk/context.cpp
+   src/vk/window.cpp
++  src/vk/pads.cpp
+   src/vk/resources.cpp
+   src/vk/renderer.cpp
+   src/vk/texture_cache.cpp
+@@ -99,6 +100,15 @@ endif()
+ dream_target_defaults(dream_render_vk)
+ add_library(dream::render_vk ALIAS dream_render_vk)
+ 
++# The pads across threads (dreamcomp), with SDL's virtual pads: no display, no GPU.
++if(DREAM_BUILD_TESTS)
++  add_executable(dream_render_pads_tests tests/test_pads.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
++  target_link_libraries(dream_render_pads_tests PRIVATE dream::render_vk)
++  target_include_directories(dream_render_pads_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
++  dream_target_defaults(dream_render_pads_tests)
++  add_test(NAME render.pads COMMAND dream_render_pads_tests)
++endif()
++
+ # A standalone check that the whole graphics stack works on this machine: opens a window and draws
+ # a triangle. Not a test (it needs a display); run it by hand.
+ add_executable(dream_render_probe src/probe_main.cpp)
+diff --git a/engine/render/include/dream/render/vk/pads.h b/engine/render/include/dream/render/vk/pads.h
+new file mode 100644
+index 0000000..d6c6ab5
+--- /dev/null
++++ b/engine/render/include/dream/render/vk/pads.h
+@@ -0,0 +1,47 @@
++// The state of the open pads, read on one thread and used on another (dreamcomp).
++//
++// Every SDL gamepad call takes SDL's joystick lock, and the thread that pumps events holds that lock
++// while a driver talks to its device: SDL's Steam Deck driver takes 3 to 8 ms for it, every few
++// frames. A game thread that asks SDL itself waits along. So only the window's thread talks to SDL
++// here (read()); the game thread copies what was read last and leaves its rumble to be sent.
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <mutex>
++#include <vector>
++
++namespace dream::render::vk {
++
++struct PadState {
++    std::uint32_t id = 0;       // SDL_JoystickID
++    std::uint32_t buttons = 0;  // one bit per SDL_GamepadButton
++    std::array<std::int16_t, 8> axes{};  // by SDL_GamepadAxis
++    bool button(int b) const noexcept { return b >= 0 && b < 32 && (buttons >> b & 1u); }
++    std::int16_t axis(int a) const noexcept {
++        return a >= 0 && a < static_cast<int>(axes.size()) ? axes[static_cast<std::size_t>(a)] : std::int16_t{0};
++    }
++};
++
++class PadReader {
++public:
++    // The game thread. None of these calls SDL or waits for it.
++    void watch(std::vector<std::uint32_t> ids);  // the pads that are open now
++    void latest(std::vector<PadState>& out) const;
++    void rumble(std::uint32_t id, std::uint16_t level, std::uint32_t ms);  // sent by the next read()
++
++    // The thread that pumps SDL's events, after pumping: sends the rumble and reads every pad.
++    void read();
++
++private:
++    struct Rumble {
++        std::uint32_t id, ms;
++        std::uint16_t level;
++    };
++    mutable std::mutex mutex_;  // never held during an SDL call
++    std::vector<std::uint32_t> ids_;
++    std::vector<PadState> states_;
++    std::vector<Rumble> rumble_;
++};
++
++}  // namespace dream::render::vk
+diff --git a/engine/render/include/dream/render/vk/window.h b/engine/render/include/dream/render/vk/window.h
+index b49d727..4cbf78a 100644
+--- a/engine/render/include/dream/render/vk/window.h
++++ b/engine/render/include/dream/render/vk/window.h
+@@ -15,6 +15,7 @@
+ #include "dream/render/input.h"
+ #include "dream/render/vk/context.h"
+ #include "dream/render/vk/dxgi_present.h"
++#include "dream/render/vk/pads.h"
+ #include "dream/render/vk/resources.h"
+ 
+ #include <vulkan/vulkan.h>
+@@ -139,7 +140,8 @@ public:
+     // through what was pumped instead of reading SDL itself. The OS's move and resize loops block
+     // only the pumping thread, so the game keeps running while the window is dragged.
+     void set_threaded(bool yes) noexcept { threaded_ = yes; }
+-    // The pumping thread: waits up to `timeout_ms` for events and queues them for poll().
++    // The pumping thread: waits up to `timeout_ms` for events, queues them for poll() and reads the
++    // pads (pads.h). poll() and rumble() then never wait for a pad's driver.
+     void pump_events(int timeout_ms);
+     // Ends the run at the next poll(), as closing the window would.
+     void request_close() noexcept { running_ = false; }
+@@ -182,7 +184,7 @@ public:
+ 
+     // "KEYBOARD" first, then one row per connected pad. Rebuilt on hot-plug.
+     const std::vector<std::string>& devices() const noexcept { return devices_; }
+-    bool gamepad_connected() const noexcept { return pad_for(0) != nullptr; }
++    bool gamepad_connected() const noexcept { return seat_for(0) != nullptr; }
+ 
+     // Rebinding: the next physical input becomes a Binding rather than reaching the game. Escape
+     // cancels. While capturing, pad_held() reports nothing, so the key being bound cannot also be
+@@ -257,12 +259,16 @@ private:
+     // One per player, in order. An empty seat remembers the pad it belongs to.
+     struct Seat {
+         SDL_Gamepad* pad = nullptr;
++        std::uint32_t id = 0;                 // SDL_JoystickID of `pad`
+         std::array<std::uint8_t, 16> guid{};  // SDL_GUID
+         std::string serial;
+     };
+     std::vector<Seat> seats_;
+     bool first_pad_lost_ = false;
+-    SDL_Gamepad* pad_for(unsigned player) const noexcept;
++    const Seat* seat_for(unsigned player) const noexcept;  // the pad driving `player`, or null
++    PadReader pads_;
++    std::vector<PadState> pad_states_;  // as of the last poll()
++    const PadState* state_of(const Seat* seat) const noexcept;
+     std::vector<std::string> devices_;
+     void refresh_devices();
+     VkPresentModeKHR choose_present_mode() const;
+diff --git a/engine/render/src/vk/pads.cpp b/engine/render/src/vk/pads.cpp
+new file mode 100644
+index 0000000..9deffa1
+--- /dev/null
++++ b/engine/render/src/vk/pads.cpp
+@@ -0,0 +1,58 @@
++#include "dream/render/vk/pads.h"
++
++#include <algorithm>
++#include <utility>
++
++#include <SDL3/SDL.h>
++
++namespace dream::render::vk {
++
++static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 32 && SDL_GAMEPAD_AXIS_COUNT <= 8);
++
++void PadReader::watch(std::vector<std::uint32_t> ids) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    ids_ = std::move(ids);
++    std::erase_if(states_, [&](const PadState& s) { return std::find(ids_.begin(), ids_.end(), s.id) == ids_.end(); });
++}
++
++void PadReader::latest(std::vector<PadState>& out) const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    out = states_;
++}
++
++void PadReader::rumble(std::uint32_t id, std::uint16_t level, std::uint32_t ms) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    std::erase_if(rumble_, [&](const Rumble& r) { return r.id == id; });  // the last word counts
++    rumble_.push_back({id, ms, level});
++}
++
++void PadReader::read() {
++    std::vector<std::uint32_t> ids;
++    std::vector<Rumble> rumble;
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        ids = ids_;
++        rumble.swap(rumble_);
++    }
++    // By number, not by pointer: the game thread may close a pad meanwhile.
++    for (const Rumble& r : rumble)
++        if (SDL_Gamepad* const g = SDL_GetGamepadFromID(r.id))
++            SDL_RumbleGamepad(g, r.level, r.level, r.ms);
++    std::vector<PadState> states;
++    for (const std::uint32_t id : ids)
++        if (SDL_Gamepad* const g = SDL_GetGamepadFromID(id)) {
++            PadState s;
++            s.id = id;
++            for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
++                if (SDL_GetGamepadButton(g, static_cast<SDL_GamepadButton>(b)))
++                    s.buttons |= 1u << b;
++            for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
++                s.axes[static_cast<std::size_t>(a)] = SDL_GetGamepadAxis(g, static_cast<SDL_GamepadAxis>(a));
++            states.push_back(s);
++        }
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (ids == ids_)  // else the next read() has the right pads
++        states_ = std::move(states);
++}
++
++}  // namespace dream::render::vk
+diff --git a/engine/render/src/vk/window.cpp b/engine/render/src/vk/window.cpp
+index 3a7027c..1d51500 100644
+--- a/engine/render/src/vk/window.cpp
++++ b/engine/render/src/vk/window.cpp
+@@ -58,12 +58,18 @@ struct Window::EventQueue {
+ void Window::pump_events(int timeout_ms) {
+     if (!queue_)
+         return;
++    // Outside the lock: SDL reads the pads while it looks for events, and poll() must not wait for that.
++    std::vector<SDL_Event> events;
+     SDL_Event ev;
+-    if (!SDL_WaitEventTimeout(&ev, timeout_ms))
++    if (SDL_WaitEventTimeout(&ev, timeout_ms)) {
++        events.push_back(ev);
++        while (SDL_PollEvent(&ev)) events.push_back(ev);
++    }
++    pads_.read();
++    if (events.empty())
+         return;
+     std::lock_guard<std::mutex> lock(queue_->mutex);
+-    queue_->events.push_back(ev);
+-    while (SDL_PollEvent(&ev)) queue_->events.push_back(ev);
++    queue_->events.insert(queue_->events.end(), events.begin(), events.end());
+ }
+ 
+ Window::~Window() {
+@@ -412,11 +418,11 @@ void Window::refresh_devices() {
+     const auto listed = [&](SDL_JoystickID id) { return ids && std::find(ids, ids + count, id) != ids + count; };
+     const auto open = [&](SDL_JoystickID id) {
+         return std::any_of(seats_.begin(), seats_.end(),
+-                           [&](const Seat& s) { return s.pad && SDL_GetGamepadID(s.pad) == id; });
++                           [&](const Seat& s) { return s.pad && s.id == id; });
+     };
+     const bool had_first = !seats_.empty() && seats_[0].pad;
+     for (Seat& s : seats_)
+-        if (s.pad && !listed(SDL_GetGamepadID(s.pad))) {
++        if (s.pad && !listed(s.id)) {
+             SDL_CloseGamepad(s.pad);
+             s.pad = nullptr;
+         }
+@@ -427,7 +433,7 @@ void Window::refresh_devices() {
+         if (!g)
+             continue;
+         const char* const serial = SDL_GetGamepadSerial(g);
+-        Seat now{g, {}, serial ? serial : ""};
++        Seat now{g, ids[i], {}, serial ? serial : ""};
+         const SDL_GUID guid = SDL_GetJoystickGUIDForID(ids[i]);
+         std::copy(std::begin(guid.data), std::end(guid.data), now.guid.begin());
+         // Its own seat first (the same serial number, else the same model), then any empty one.
+@@ -452,17 +458,30 @@ void Window::refresh_devices() {
+             const char* name = SDL_GetGamepadName(s.pad);
+             devices_.push_back(name && *name ? name : "GAMEPAD");
+         }
+-    if (had_first && !seats_[0].pad && pad_for(0))
++    if (had_first && !seats_[0].pad && seat_for(0))
+         first_pad_lost_ = true;
++    std::vector<std::uint32_t> watched;
++    for (const Seat& s : seats_)
++        if (s.pad)
++            watched.push_back(s.id);
++    pads_.watch(std::move(watched));
+ }
+ 
+-SDL_Gamepad* Window::pad_for(unsigned player) const noexcept {
++const Window::Seat* Window::seat_for(unsigned player) const noexcept {
+     if (player < seats_.size() && seats_[player].pad)
+-        return seats_[player].pad;
++        return &seats_[player];
+     if (player == 0)
+         for (const Seat& s : seats_)
+             if (s.pad)
+-                return s.pad;
++                return &s;
++    return nullptr;
++}
++
++const PadState* Window::state_of(const Seat* seat) const noexcept {
++    if (seat && seat->pad)
++        for (const PadState& s : pad_states_)
++            if (s.id == seat->id)
++                return &s;
+     return nullptr;
+ }
+ 
+@@ -614,6 +633,10 @@ bool Window::poll() {
+         }
+     }
+ 
++    if (!threaded_)
++        pads_.read();
++    pads_.latest(pad_states_);
++
+     // Read the whole keyboard rather than tracking key events: a frame wants the state as it is
+     // now, and a key pressed and released between two polls should not be missed or repeated.
+     const bool* keys = SDL_GetKeyboardState(nullptr);
+@@ -622,8 +645,8 @@ bool Window::poll() {
+         bool now = keys && keys[kScancodes[i]];
+         if (kNavButtons[i] != SDL_GAMEPAD_BUTTON_INVALID &&
+             (pad_menu_button_ || i != static_cast<unsigned>(Control::Menu)))
+-            for (const Seat& s : seats_)
+-                if (s.pad && SDL_GetGamepadButton(s.pad, kNavButtons[i]))
++            for (const PadState& s : pad_states_)
++                if (s.button(kNavButtons[i]))
+                     now = true;
+         held_[i] = now;
+         pressed_[i] = now && !was;
+@@ -639,7 +662,7 @@ bool Window::poll() {
+     const float dead = static_cast<float>(bindings_.deadzone_percent) / 100.0f;
+     for (unsigned p = 0; p < kMaxPlayers; ++p) {
+     // Keyboard drives player 0; pad N drives player N.
+-    SDL_Gamepad* const player_pad = pad_for(p);
++    const PadState* const player_pad = state_of(seat_for(p));
+     for (unsigned i = 0; i < kPadControlCount; ++i) {
+         // Digital and analogue sources are gathered separately, because only a digital one ramps.
+         // A pad's real trigger position must pass straight through, or a pad would feel worse than
+@@ -653,14 +676,12 @@ bool Window::poll() {
+             const Resolved& gb = gpad_[s][i];
+             if (p == 0 && keys && kb.source == BindSource::Key && keys[kb.code])
+                 digital_on = true;
+-            if (SDL_Gamepad* g = player_pad) {
++            if (const PadState* const g = player_pad) {
+                 if (gb.source == BindSource::Button) {
+-                    if (SDL_GetGamepadButton(g, static_cast<SDL_GamepadButton>(gb.code)))
++                    if (g->button(gb.code))
+                         digital_on = true;
+                 } else if (gb.source == BindSource::Axis) {
+-                    const float raw = static_cast<float>(SDL_GetGamepadAxis(
+-                                          g, static_cast<SDL_GamepadAxis>(gb.code))) /
+-                                      32767.0f;
++                    const float raw = static_cast<float>(g->axis(gb.code)) / 32767.0f;
+                     // Only the bound half counts, so left and right are separate bindings on one
+                     // stick.
+                     const float half = gb.sign < 0 ? -raw : raw;
+@@ -789,12 +810,14 @@ float Window::pad_value(unsigned player, PadControl c) const noexcept {
+ }
+ 
+ void Window::rumble(unsigned player, float strength, unsigned ms) noexcept {
+-    SDL_Gamepad* const pad = pad_for(player);
+-    if (!pad)
++    const Seat* const seat = seat_for(player);
++    if (!seat)
+         return;
+     const float s = std::clamp(strength * rumble_scale, 0.0f, 1.0f);
+     const auto level = static_cast<Uint16>(s * 65535.0f);
+-    SDL_RumbleGamepad(pad, level, level, s > 0.0f ? ms : 0u);
++    pads_.rumble(seat->id, level, s > 0.0f ? ms : 0u);
++    if (!threaded_)
++        pads_.read();
+ }
+ 
+ bool Window::held(Control c) const noexcept {
+@@ -998,6 +1021,8 @@ void Window::destroy() {
+         if (s.pad)
+             SDL_CloseGamepad(s.pad);
+     seats_.clear();
++    pads_.watch({});
++    pad_states_.clear();
+     devices_.clear();
+     if (window_) {
+         SDL_DestroyWindow(window_);
+diff --git a/engine/render/tests/test_pads.cpp b/engine/render/tests/test_pads.cpp
+new file mode 100644
+index 0000000..f8474b6
+--- /dev/null
++++ b/engine/render/tests/test_pads.cpp
+@@ -0,0 +1,158 @@
++// Pads read on the window's thread (dreamcomp): the game thread gets every change, its rumble arrives,
++// and it never waits for a driver that blocks.
++#include "dream/render/vk/pads.h"
++
++#include <atomic>
++#include <chrono>
++#include <thread>
++
++#include <SDL3/SDL.h>
++
++#include "doctest.h"
++
++using dream::render::vk::PadReader;
++using dream::render::vk::PadState;
++using Clock = std::chrono::steady_clock;
++
++namespace {
++struct Device {
++    std::atomic<int> block_ms{0};  // how long the driver holds SDL's joystick lock per update
++    std::atomic<int> updates{0}, rumbles{0}, strength{-1};
++};
++
++double ms_since(Clock::time_point t) {
++    return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
++}
++
++SDL_JoystickID attach(Device& d) {
++    SDL_VirtualJoystickDesc desc;
++    SDL_INIT_INTERFACE(&desc);
++    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
++    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
++    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
++    desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;
++    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
++    desc.userdata = &d;
++    desc.Update = [](void* p) {
++        auto& dev = *static_cast<Device*>(p);
++        ++dev.updates;
++        if (const int ms = dev.block_ms)
++            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
++    };
++    desc.Rumble = [](void* p, Uint16 low, Uint16) {
++        auto& dev = *static_cast<Device*>(p);
++        dev.strength = low;
++        ++dev.rumbles;
++        return true;
++    };
++    return SDL_AttachVirtualJoystick(&desc);
++}
++
++const PadState* find(const std::vector<PadState>& all, SDL_JoystickID id) {
++    for (const PadState& s : all)
++        if (s.id == id)
++            return &s;
++    return nullptr;
++}
++}  // namespace
++
++TEST_CASE("pads are read on one thread and used on another") {
++    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
++    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
++    REQUIRE(SDL_Init(SDL_INIT_GAMEPAD));
++    Device device;
++    const SDL_JoystickID id = attach(device);
++    REQUIRE_MESSAGE(id != 0, SDL_GetError());
++    SDL_Gamepad* pad = SDL_OpenGamepad(id);
++    REQUIRE_MESSAGE(pad, SDL_GetError());
++    SDL_Joystick* const stick = SDL_GetGamepadJoystick(pad);
++    PadReader reader;
++    std::vector<PadState> got;
++    const auto pump = [&] { SDL_UpdateGamepads(), reader.read(), reader.latest(got); };
++
++    pump();
++    CHECK(got.empty());  // not watched yet
++    reader.watch({id});
++    pump();
++    REQUIRE(find(got, id));
++    CHECK(find(got, id)->buttons == 0);
++
++    SUBCASE("every button and axis arrives under its own number, and is released again") {
++        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
++            SDL_SetJoystickVirtualButton(stick, b, true);
++            pump();
++            for (int k = 0; k < SDL_GAMEPAD_BUTTON_COUNT; ++k)
++                CHECK(find(got, id)->button(k) == (k == b));
++            SDL_SetJoystickVirtualButton(stick, b, false);
++        }
++        SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFTX, -20000);
++        SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_RIGHTY, 12345);
++        pump();
++        CHECK(find(got, id)->buttons == 0);
++        CHECK(find(got, id)->axis(SDL_GAMEPAD_AXIS_LEFTX) == -20000);
++        CHECK(find(got, id)->axis(SDL_GAMEPAD_AXIS_RIGHTY) == 12345);
++        CHECK(!find(got, id)->button(-1));
++        CHECK(find(got, id)->axis(99) == 0);
++    }
++    SUBCASE("rumble is sent by the reading thread, the last word per pad") {
++        reader.rumble(id, 1000, 500);
++        reader.rumble(id, 40000, 500);
++        CHECK(device.rumbles == 0);
++        pump();
++        CHECK(device.rumbles == 1);
++        CHECK(device.strength == 40000);
++        reader.rumble(id, 0, 0);
++        pump();
++        CHECK(device.strength == 0);
++    }
++    SUBCASE("a pad that is gone leaves no pressed buttons behind") {
++        SDL_SetJoystickVirtualButton(stick, 0, true);
++        pump();
++        REQUIRE(find(got, id)->button(0));
++        reader.rumble(id, 1000, 500);
++        SDL_CloseGamepad(pad), pad = nullptr;  // closed, but still watched
++        pump();
++        CHECK(!find(got, id));
++        reader.watch({});
++        reader.latest(got);
++        CHECK(got.empty());
++    }
++    SUBCASE("the game thread does not wait for a driver that blocks") {
++        device.block_ms = 40;
++        std::atomic<bool> done{false};
++        double worst = 0, direct = 0;
++        bool seen = false;
++        std::thread game([&] {
++            std::vector<PadState> mine;
++            for (int k = 0; k < 400; ++k) {
++                const auto t = Clock::now();
++                reader.latest(mine);
++                reader.rumble(id, static_cast<std::uint16_t>(k), 10);
++                worst = std::max(worst, ms_since(t));
++                if (const PadState* s = find(mine, id))
++                    seen = seen || s->button(3);
++                std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            }
++            for (int k = 0; k < 20; ++k) {  // the way it was: asking SDL itself
++                const auto t = Clock::now();
++                (void)SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
++                direct = std::max(direct, ms_since(t));
++                std::this_thread::sleep_for(std::chrono::milliseconds(3));
++            }
++            done = true;
++        });
++        SDL_SetJoystickVirtualButton(stick, 3, true);
++        while (!done) SDL_UpdateGamepads(), reader.read(), std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        game.join();
++        device.block_ms = 0;
++        CHECK(seen);
++        CHECK(device.rumbles > 0);
++        MESSAGE("longest wait: reader " << worst << " ms, asking SDL " << direct << " ms");
++        CHECK(direct > 20.0);  // the test really blocks
++        CHECK(worst < 20.0);   // generous: a busy machine may take the thread away for a while
++    }
++    if (pad)
++        SDL_CloseGamepad(pad);
++    SDL_DetachVirtualJoystick(id);
++    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
++}
+-- 
+2.54.0 (Apple Git-157)
+
