@@ -41,6 +41,7 @@ dest = 0x8C000600
 0x8C067040 = "level_textures@entry"
 0x8C06C940 = "draw_level@entry"
 0x8C075580 = "perspective"
+0x8C0767A0 = "move_objects@entry"
 0x8C0AFBE0 = "lose_energy@entry"
 0x8C0B6F80 = "load_area@entry"
 0x8C0B9220 = "area_setup@entry"

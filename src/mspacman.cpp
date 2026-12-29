@@ -4,12 +4,14 @@
 #include <bit>
 #include <cstdlib>
 #include <iterator>
+#include <utility>
 
 #include "dreamcomp/hook.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
 #include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/system.h"
+#include "aside.h"
 #include "new_maze.h"
 #include "neighbours.h"
 #include "pacman_player.h"
@@ -228,10 +230,31 @@ DC_HOOK_EXIT(perspective) {
 // Der Bereich nebenan: src/neighbours.h. Die Levelschleife laesst in jedem Bild weiterladen (0x8C065B40);
 // ist etwas Neues zu laden, tritt der Bereichslader des Spiels an die Stelle dieses Aufrufs. Er endet
 // selbst mit demselben Aufruf.
+bool build_area(dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t id, const std::vector<std::uint8_t>& file, bool figures) {
+    if (g_random > 0 || g_new > 0 || !expansion())  // Diese Level baut area_setup erst beim echten Laden um.
+        return false;
+    // Das Spiel rechnet in seinem eigenen Speicher. Danach ist alles wieder wie vorher; auch keine Zeit vergeht.
+    static std::vector<std::uint8_t> before;
+    constexpr std::size_t kRam = 0x1000000;
+    before.assign(g_memory->ram(), g_memory->ram() + kRam);
+    bool done = false;
+    try {
+        mspacman::Aside call(c, *g_memory);
+        if (figures)
+            g_neighbours.settle(*g_memory, m, id, file, call), done = true;
+        else
+            done = g_neighbours.build(*g_memory, m, id, file, dream::mem::DcMemory::kExpansionBase + kCopyRoom, call);
+    } catch (...) {  // Dann eben auf dem alten Weg.
+    }
+    std::memcpy(g_memory->ram(), before.data(), kRam);
+    return done;
+}
 DC_HOOK_ENTRY(load_on) {
     if (c.pr != 0x8C0B5C06 || m.read32(kDemo) || (g_squeeze == 1.0f && g_neighbours.rest()))
         return false;
-    const std::uint32_t sub = g_neighbours.step(m, g_disc);
+    const std::uint32_t sub = g_neighbours.step(m, g_disc, [&](std::uint32_t id, const std::vector<std::uint8_t>& file, bool figures) {
+        return build_area(c, m, id, file, figures);
+    });
     if (!sub)
         return false;
     c.r[4] = m.read32(m.read32(0x8C151FFC) + 8) >> 16;
@@ -245,10 +268,16 @@ DC_HOOK_ENTRY(load_area) {
     return !m.read32(kDemo) && expansion() &&
            g_neighbours.loading(*g_memory, m, c.r[4], c.r[5], dream::mem::DcMemory::kExpansionBase + kCopyRoom, path);
 }
+// Bewegt alle Figuren, einmal je Bild und nicht in der Pause.
+bool g_moved = false;
+DC_HOOK_ENTRY(move_objects) {
+    g_moved = true;
+    return false;
+}
 // Zeichnet den eigenen Bereich. Vorher kommen auf demselben Weg die Kopien der Nachbarn.
 DC_HOOK_ENTRY(draw_level) {
     constexpr std::uint32_t kLevel = 0x8C23C248, kView = 0x8C18B418;  // Level-Objekt, Kameramatrix
-    static bool entering = false, busy = false;
+    static bool entering = false, busy = false, inside = false;
     static std::uint32_t own = 0, copy = 0;
     static std::array<std::uint32_t, 3> view{}, moved{};
     // Nur zuruecknehmen, was noch von hier stammt: Nach einem Aufgabenwechsel kann das Spiel laengst einen
@@ -261,16 +290,32 @@ DC_HOOK_ENTRY(draw_level) {
                 m.write32(at, view[k]);
         busy = false;
     };
+    if (inside)  // die Figuren eines alten Nachbarn, src/figures.h
+        return false;
     if (entering) {  // der Aufruf weiter unten
         entering = false;
         return false;
     }
     if (busy)  // Das Spiel hat beim Zeichnen einer Kopie die Aufgabe gewechselt und kam nicht hierher zurueck.
         restore();
+    if (g_neighbours.fetched(m, m.read32(kLevel))) {
+        c.r[0] = 0;  // "nichts gezeichnet": Dann laesst das Spiel auch Punkte und Schatten dieses Bereichs weg.
+        return true;
+    }
     const std::uint32_t area = m.read32(0x8C151FF0);
     if (g_squeeze == 1.0f || m.read32(kTask) != kLevelTask || m.read32(kDemo) || !in_ram(area) || m.read32(kLevel) != area + m.read32(area + 32))
         return false;
-    g_neighbours.draw(m, [&](std::uint32_t level, const std::array<float, 3>& away) {
+    const bool move = std::exchange(g_moved, false);
+    g_neighbours.draw(m, [&](std::uint32_t level, const std::array<float, 3>& away, mspacman::Figures* alive) {
+        if (alive) {  // Bereich samt Figuren. Fuer das Spiel vergeht dabei keine Zeit.
+            inside = true;
+            {
+                mspacman::Aside call(c, *g_memory);
+                alive->draw(g_memory->ram(), m, away, move, call);
+            }
+            inside = false;
+            return;
+        }
         own = m.read32(kLevel);
         for (std::uint32_t k = 0; k < 3; ++k) view[k] = m.read32(kView + 48 + 4 * k);
         for (std::uint32_t k = 0; k < 3; ++k) {

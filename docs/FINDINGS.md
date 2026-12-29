@@ -25,7 +25,7 @@
 ## Open
 - The game has not been played through: later worlds, bosses and the ending have not been checked. Several real controllers have not been tried.
 - Saving and loading work on the Mac (see the test pass below). A full or missing card and saving on the Deck are not tested.
-- Standby and wake-up on the Deck are not tested. Frame times there were only measured without a visible picture and only at the start of the game.
+- Standby and wake-up on the Deck are not tested. Frame times there: see "Steam Deck: measured".
 - `dreamcomp/tools/audit.py all`: seven changed engine files are missing from `dreamcomp/docs/engine-changes.md`.
 - Widescreen: the backdrop of the title screen ends at the sides, barely visible at 16:9 and clearly visible at 21:9 (black).
 
@@ -51,7 +51,15 @@ The program no longer contains translated game code. At start it translates the 
 - Later levels, reached through the level selection with "All levels open" (2nd, 5th, 10th, 13th, 15th and 19th after the first): at least 1,300
   frames in each give the same main memory, sound RAM, audio output and run report as the version before. At the 10th the new version
   needs about 20 % more processor cycles (81 instead of 67 billion for 5,300 frames), still more than three times faster than real time.
-- Start: 2.0 s on the M1 (analysis 0.9, compiler 0.9), 3 s in the x86 containers. Not measured on a real Deck or Windows machine.
+- Better machine code (2026-12-28, `dreamcomp/engine/jit/tinycc.patch`). In a real game on a busy M1 the game thread was at its limit and 6 to 9 % of
+  the frames stayed on screen twice as long; 63 % of its time was translated game code, spread so wide that no function had more than 6 %. The patch
+  makes all of it shorter: 52.7 MB of machine code became less than 35, and 1,600 frames in the first level (3,400 to 5,000) take 38 instead of 60 billion
+  instructions. Same as before: the checksums of 3,700 frames, and without checksums main memory, sound RAM, audio output and run report.
+  Linux (container, Rosetta) needs 18.6 instead of 28.5 s for 3,700 frames, Windows (Wine, Rosetta) 21.4 instead of 32.4 s, old and new side by side;
+  the checksums of both are those of the old Mac version. Not tried on a real Deck or Windows machine. `scripts/test.sh`: 0 errors.
+  Tried and dropped: copying pairs of floating-point registers at once, no gain above the noise. In a window on the M1 under heavy load from other programs (12.5 s, one run): 59.9 fps, 1 of 752
+  frames shown twice; 0.2.3 before that, in other scenes: 55.0, 56.6 and 58.1 fps.
+- Start: 2.0 s on the M1 (analysis 0.9, compiler 0.9), 3 s in the x86 containers. 3.1 to 3.4 s on a real Deck, not measured on a Windows machine.
 
 ## Test pass (2026-12-23, Mac)
 `scripts/test.sh` repeats the identical runs, the comparison with the build without our changes, and all unit tests (about 70 s after
@@ -137,6 +145,25 @@ directly after loading (`0x8C0B9220`), before characters and dots are placed; mu
   reach in the original either. No level has been played to the end.
 - 76 functions from later worlds that had not been translated before were found in the process and are now in the TOML file.
 
+## Steam Deck: measured (2026-12-29)
+
+Real Deck, desktop mode, plugged in, full screen, drawing at 1707x960. Recorded input up to the first bridge of level 1 (9300 frames),
+0.2.3 against the state with the characters of old neighbors. The Steam client kept two cores busy the whole time.
+
+- Computing time without a picture: 43.5 s (0.2.3) and 31.8 s (new), one run each. In real time with a picture, per frame: middle 6.5 and
+  5.0 ms, 99 % within 12.5 and 9.6 ms, of 16.7 ms available. No sound dropout, no unmapped access, no untranslated call.
+- Old neighbor with its characters (one drawing): middle 0.4 to 1.4 ms, at most 2.1 ms. Building a section takes up to 6.4 ms, setting up
+  its characters up to 4.9 ms, each once per section. Computing time in four expensive sections (04-0c, 04-03, 0f-0a, 03-09): middle
+  3.5 to 4.8 ms per frame; 2 of 7036 frames took longer than 16.7 ms (at most 18.1).
+- Late frames, fixed: 292 (0.2.3) and 281 (new) of 9299 came after more than 20 ms. Not the computing: asking SDL for the pads' state
+  sometimes took 3 to 8 ms instead of 0.02, after the pacing sleep. SDL's own driver for the Deck's controls talks to the device under SDL's
+  joystick lock, and the game thread waited for it (with `SDL_JOYSTICK_HIDAPI_STEAMDECK=0` it was gone). Now only the window's thread
+  talks to SDL and leaves the state for the game thread, and sends the rumble (`engine/render/src/vk/pads.cpp`); the driver stays on.
+  Alternating runs of 1399 frames: 44 and 41 late with 0.2.3, 1 and 1 now (that one is a heavy loading frame). The whole recording: 4 of 9299, 99 % within 16.72 ms. The longest wait for the
+  pads was 0.1 ms. An artificial pad on the Deck: buttons, d-pad, stick and triggers arrive as with 0.2.3.
+  Opening a pad that is newly connected still happens on the game thread. Gaming mode and the Deck's real buttons are not tested.
+- `--sync-display` does nothing on Linux: `Window::vblank_grid()` only knows the display's rate on Windows.
+
 ## Data formats: textures, models, animations
 Found for the neon look, which existed until 2026-12-22. It has been removed again; the game keeps its own pictures.
 - After loading, the game converts every textured surface (56 bytes): colors through the table `0x8C17AD70`, picture number +44,
@@ -198,12 +225,67 @@ and **one** neighbor are loaded. In widescreen, both neighbors are often visible
 - Position in the world: level object +12924+20 (3 x 32 bits). Pixel = 320 + 320 x/w, 260 + 320 y/w. Textures apply per world.
 - Remedy `src/neighbours.h`: the first neighbor is loaded right at the start of the level. Of the section that the game gives up,
   a copy stays in the expansion memory and is drawn as well. If it is missing, the port quickly loads the section in between.
-  The copy does not show characters and moving parts. Sections that lie inside each other stay as the game shows them.
+  The copy holds surfaces and dots; characters and moving parts: see "shadow state" below. Sections that lie inside each other stay as the game shows them.
 - Copy only when all surfaces have been converted (+48 is a pointer), otherwise drawing reads unmapped memory.
 - The copy also takes along what its surfaces point to: texture coordinates (+48, 32 bytes per surface) and, for animated pictures
   (`word +24 & 0x04000000`), the picture sequence (+44: count, then pointers). The game puts both at fixed places per slot and
   overwrites them at the next load. This was missing until 2026-12-23: wrong pieces of pictures at the edge (3c-08), and in 7 of 180
   sections up to 10104 accesses to unmapped memory. Afterwards 0 in six of them; the seventh (46-01) was only caused by the test jump.
+- Reported 2026-12-28: at the first bridge of level 1 the square before it disappears for half a second. Own section 0b-07, visible
+  neighbor 0b-06; the port fetches 0b-08 to copy it and reloads 06 afterwards (about 30 frames). The copy of 06 was there but was not
+  drawn, because both sections count as "inside each other". Without a usable copy the port
+  no longer swaps at all. The rule for drawing: a neighbor that was on screen next to this section when its slot was given away stays
+  until it has left the screen (`Copy::seen`), no matter whether the port or the game loaded something else.
+- The same happened where the game itself changes the neighbor at a point chosen for 4:3 (table row 15, section 2: 3 vanishes at the
+  right edge; also 0b-07). And after a jump inside a level a distant section could push the copy of a visible neighbor out of its place.
+- Second fault at the same spot: the list of dots (level object +0x54 offset, +0x58 count, 20 bytes each) holds at +8 a pointer to the
+  shadow of the dot, inside the slot. The copy kept the old address and read foreign data after the next load: huge dark shadows over
+  grass and water, for 2 frames. `keep` now adjusts it; `tests/neighbours_test.cpp` checks this.
+- The section that is only fetched to be copied is not drawn (`fetched`). `draw_level` then returns 0, so the game also leaves out its dots.
+- During such a swap the neighbor's characters and moving parts were missing for about half a second. Since 2026-12-28 the port no longer
+  swaps: `build_area` saves the main memory, puts the level data from the disc into the neighbor's slot, lets the game's own routines
+  convert it, copies the result (`Neighbours::build`) and restores the memory, all within one frame and without guest time passing.
+  Routines: `0x8C0B6100` picture names to directory entries (all pictures of a world are already loaded), `0x8C0B63E0` all surfaces,
+  `0x8C0B43E0` dot already eaten?, `0x8C0ED920` shadow of a dot. They have to run through `run_guest`: the ground search returns across
+  several levels. Not called: `0x8C0ED5C0`, because it addresses the objects, whose function pointers are not set yet.
+- Dots: height by type from `0x8C156C84` (16 bytes each, +4). +12 names an object. If every dot of a section belongs to one and at least
+  one object has kind 7 (0d-01, 0d-0d, 10-03, 10-0c), all of them stay hidden at first. Otherwise they are visible.
+- The game creates the shadow of a dot when it first draws it, in the slot of the section the character is in, also for a copy. Before
+  that slot is loaded again, `rescue` moves these shadows into the copy.
+- Checked in the same sweep over 177 sections: 1283 comparisons of a built section with the one the game loaded. All surfaces, dots and
+  visible shadows are the same, the main memory is unchanged afterwards; 190 sections built, 0 swaps left. Middle 3.3 ms on the Mac
+  (with seven runs at once), once per section. On the Deck 2 to 6.5 ms.
+- One case remains (row 18, from section 8 back to 7): section 9, two away, is still on screen and disappears at the crossing.
+- The old swap remains as the fallback: with Random levels or New mazes (they are only rebuilt on a real load), or if a picture is missing.
+- Characters of the old neighbor, "shadow state" (`src/figures.h`, 2026-12-28). The game keeps only one neighbor alive. Before it loads
+  over the old one, the port keeps the game's work area (RAM 0x140000 to 0x260000) and the two buffers with the picture pieces of the
+  surfaces (0x20000 bytes each, addresses at `0x8C17AE80` / `84`; the next load overwrites them). While the old neighbor is on screen,
+  the port swaps this state in once per frame, lets the game's own routines move and draw the old neighbor, and swaps back.
+  - Taken from the present: camera, player, frame clock `0x8C152644`, timer `0x8C15FC14`, pulsing color `0x8C156700`. The random
+    generator `0x8C15F4A4` stays separate, so the running game is not affected.
+  - Objects: `0x8C140DD4`, 128 bytes each (0 camera, 1 player, 3 list head; +6 next, +2 parts, +8 function, +28 position, +96 section).
+    `0x8C0767A0` moves them, `0x8C0766C0(3)` draws them, `0x8C0B6560` makes the neighbor the current section, `0x8C0B6CC0` undoes that.
+  - Objects delete themselves through the game's list of orders (`0x8C241CF8`, 99 entries of 36 bytes: +0 object, +8 -1 = call,
+    +16 function, +28 time left), which `0x8C0E27A0` works off once per frame. Without it, shots filled up all 200 objects within some
+    hundred frames (0d-06). The port only carries out "delete" (`0x8C0E2E20`) and "wake" (`0x8C076D60`); scripts in the same list rest,
+    because they can load sections. Time per frame comes from `0x8C23EEDC`.
+  - `src/aside.h` calls these routines without guest time passing. It never delivers an interrupt: game code that changes its interrupt
+    mask makes the engine poll at once. After 20 million cycles it gives up; the neighbor then has no characters, as before.
+  - A section that was never loaded is set up the same way (`Neighbours::settle`). Its characters make one step and then stand still
+    until the game loads the section, because that is where they start. The whole file has to be in the slot, including its directory,
+    and models and animations have to be registered again (`0x8C075EA0`, `0x8C075F00`, `0x8C076260`), otherwise drawing reads garbage.
+  - The first object of the list may only be read after these orders: one of them can delete it, and the loop would then run through
+    freed objects for one frame.
+  - Checked in the sweep over 177 sections (174 complete): characters never disappear when the game or the port changes the neighbor,
+    190 sections set up, 0 aborts, at most 101 objects, no new access to unmapped memory. Middle 0.32 ms per frame on the Mac while an
+    old neighbor is on screen (seven runs at once). On the Deck: see "Steam Deck: measured".
+  - Limit: when the game loads the old neighbor again, its characters start from the beginning, as in the original.
+- Swept on 2026-12-28 with a self-running character, started in each of the 177 sections of the 17 levels with several sections, 16:9:
+  174 sections entered, 136 of 160 boundaries seen with both sides on screen, 100 crossed, 466 copies. No visible neighbor disappears;
+  one hit was behind the game's own fade to black. Not entered: row 9 section 8, row 16 section 8, row 20 section 7.
+  Starting directly in row 10 section 8, row 18 section 7 or row 20 section 7 crashes, and row 20 section 5 reads 78 times from
+  unmapped memory. All four are the same in 4:3, where this code rests; the likely cause is the test jump.
+- The red glow on the way to the first bridge is the game's own: one additive surface (color FFB30000) that the camera passes through.
 - Tested in worlds 28, 10, 22: real neighbor against copy 0.000 % picture difference; without a neighbor up to 17 % is missing.
 
 ## 393 dots in the first level
