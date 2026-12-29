@@ -25,7 +25,7 @@ are changes to dreamcomp and are under the same license.
 | Zstandard 1.5.7 (via libchdr) | BSD or GPL-2.0, at your choice | part of libchdr |
 | dr_flac 0.13.4 (via libchdr) | public domain or MIT-0, at your choice | part of libchdr |
 | toml++ | MIT | part of dreamcomp |
-| [TinyCC](https://github.com/TinyCC/tinycc), commit `09f3b967` | LGPL-2.1 | fetched by `scripts/setup-engine.sh`; compiles the translated game in memory at start |
+| [TinyCC](https://github.com/TinyCC/tinycc), commit `09f3b967` | LGPL-2.1 | fetched by `scripts/setup-engine.sh`; changed on 2026-12-28 by `dreamcomp/engine/jit/tinycc.patch`; compiles the translated game in memory at start |
 | RmlUi 6.3 | MIT | downloaded during the build |
 | FreeType 2.14.3 | FreeType License or GPL-2.0, at your choice; used here under GPL-2.0 | downloaded during the build |
 

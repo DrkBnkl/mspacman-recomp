@@ -1,0 +1,504 @@
+From be0d729ddabeb0fa2bcbf2149ccee95b2eef8e62 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 09:23:07 +0100
+Subject: [PATCH] perf(jit): the translated game keeps its registers and memory
+ at hand
+
+- engine/jit/tinycc.patch: TinyCC's two code generators keep the parameters `c` and `m` in host registers;
+  on ARM64 comparisons also branch directly and a value just stored is not loaded again
+- An access to main memory needs one comparison (fast_read_limit, fast_write_limit)
+- The unwind description names the two saved registers
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |   1 +
+ docs/start-time-translation.md                |   9 +-
+ engine/jit/src/jit.cpp                        |  21 +-
+ engine/jit/tinycc.patch                       | 346 ++++++++++++++++++
+ .../include/dream/runtime/mem/dc_memory.h     |   3 +
+ engine/runtime/include/dream/runtime/memory.h |   6 +
+ 6 files changed, 375 insertions(+), 11 deletions(-)
+ create mode 100644 engine/jit/tinycc.patch
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 8b78180..3fb65cd 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -128,3 +128,4 @@ then re-check every row below (a row whose change upstream absorbed is moved to
+ None yet.
+ | 2026-12-24 | `engine/jit/` (new), `engine/CMakeLists.txt`, `engine/cmake/DreamAddGame.cmake`, `engine/translator/src/game.cpp`, `engine/translator/include/dream/translator/game.h`, `engine/translator/src/main.cpp`, `engine/translator/src/emit/emit.cpp`, `engine/runtime/include/dream/runtime/sh4/abi.h`, `engine/runtime/src/sh4/abi_bare.cpp`, `engine/runtime/src/devinterp/*.cpp`, `engine/runtime/boot/boot_main.cpp` | `DREAM_JIT`: the executable translates the boot file from the player's disc at start and compiles it in memory with TinyCC (`docs/start-time-translation.md`); the emitter shares its analysis between passes (same output, half the time) | A port's executable then holds no code of the game | not offered yet |
+ | 2026-12-26 | `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/runtime/include/dream/runtime/maple/maple.h`, `engine/runtime/src/maple/maple.cpp`, `engine/runtime/boot/boot_main.cpp` | Every pad keeps its seat (player) while others come and go, and gets it back when it reconnects (serial number, else model). While seat 1 is empty, the next pad drives player 1 as well. When player 1's pad drops out of a game with several pads, port A stops answering for half a second (`Bus::unplug`), so the title pauses | Pads were numbered by the list of connected ones: one pad dropping out for a moment gave every player another character | not offered yet |
++| 2026-12-28 | `engine/jit/tinycc.patch` (new), `engine/jit/src/jit.cpp`, `engine/runtime/include/dream/runtime/memory.h`, `engine/runtime/include/dream/runtime/mem/dc_memory.h`, `docs/start-time-translation.md` | TinyCC keeps the guest registers and the memory object in host registers (ARM64, x86-64); an access to main memory needs one comparison (`fast_read_limit`, `fast_write_limit`) | The translated game takes clearly less time on the CPU; what it computes is unchanged | not offered yet |
+diff --git a/docs/start-time-translation.md b/docs/start-time-translation.md
+index 8c6d841..7bbc7ae 100644
+--- a/docs/start-time-translation.md
++++ b/docs/start-time-translation.md
+@@ -26,12 +26,17 @@ exception on macOS, and a game may switch tasks a hundred times per frame. Only
+ fault, still unwind generated frames. On macOS and Linux one hand-written unwind entry describes all of them,
+ since every function TinyCC emits has the same frame layout. On Windows TinyCC registers an unwind table itself.
+ 
+-TinyCC optimizes little. A game that waits in a tight loop for the next frame pays for that; a port can skip such
++TinyCC optimizes little, so `engine/jit/tinycc.patch` changes its two code generators (ARM64, x86-64) in the places that
++matter for this text. A function whose first parameters are pointers named `c` and `m` keeps them in registers
++(x19/x20, rbx/r14), which makes every access to a guest register one instruction. On ARM64 comparisons also
++branch directly, compare with small constants in one instruction, and a value just stored is not loaded again. The unwind
++descriptions (`register_unwind` in `jit.cpp`, `tccpe.c` on Windows) name the saved registers. An access to main memory
++needs one comparison (`Memory::fast_read_limit`, `fast_write_limit`). What the game computes does not change. A game that waits in a tight loop for the next frame pays for that; a port can skip such
+ rounds with a hook.
+ 
+ ## Using it
+ 
+-- Put TinyCC at `engine/third_party/tinycc`, with `tccdefs_.h` generated and an empty `config.h`.
++- Put TinyCC at `engine/third_party/tinycc`, apply `engine/jit/tinycc.patch`, with `tccdefs_.h` generated and an empty `config.h`.
+ - Hooks work unchanged: the `DC_HOOK_*` macros register them by name.
+ - A hook that calls an original function does so by address, `dream::sh4::call_indirect(c, m, 0x8c0b6f80)`.
+   The names `dream::gen::fn_...` exist only in a build-time translation.
+diff --git a/engine/jit/src/jit.cpp b/engine/jit/src/jit.cpp
+index 3d96394..db0da70 100644
+--- a/engine/jit/src/jit.cpp
++++ b/engine/jit/src/jit.cpp
+@@ -109,7 +109,8 @@ typedef signed char s8; typedef short s16; typedef int s32; typedef long long s6
+ #define false 0
+ typedef struct Ctx { u32 r[16], r_bank[8], pc, pr, gbr, vbr, sr, ssr, spc, sgr, dbr, mach, macl, fpul, fpscr, t;
+   float fr[16], xf[16]; u64 cycles, next_event; } Ctx;
+-typedef struct { void* vtable; u8* fast_ram; bool fast_stores; u32* fast_sq; } Memory;
++typedef struct { void* vtable; u8* fast_ram; bool fast_stores; u32* fast_sq;
++  u32 fast_read_limit, fast_write_limit; u64 fast_base; } Memory;
+ typedef struct { u32 address; void (*fn)(Ctx*, Memory*); const u16* signature; u32 signature_words, end;
+   void (*resume)(Ctx*, Memory*, u32); } FunctionEntry;
+ #define SR_T (1u << 0)
+@@ -131,18 +132,18 @@ typedef struct { u32 address; void (*fn)(Ctx*, Memory*); const u16* signature; u
+ #define f2u(x) ({ float f_ = (x); *(u32*)&f_; })
+ void jit_begin(void) {}
+ /* RAM as the game mostly addresses it (cached, 0x8C000000 up) without a call; the rest goes through the helper. */
+-#define RD(f, T, m, a) ({ u32 a_ = (a), o_ = a_ - 0x8C000000u; \
+-  o_ <= 0x01000000u - sizeof(T) && (m)->fast_ram ? *(T*)((m)->fast_ram + o_) : f(m, a_); })
+-#define WR(f, T, m, a, v) do { u32 a_ = (a), o_ = a_ - 0x8C000000u; T v_ = (v); \
+-  if (o_ <= 0x01000000u - sizeof(T) && (m)->fast_stores) *(T*)((m)->fast_ram + o_) = v_; else f(m, a_, v_); } while (0)
++#define RD(f, T, m, a) ({ u32 a_ = (a); \
++  a_ + 0x74000000u < (m)->fast_read_limit ? *(T*)((m)->fast_base + a_) : f(m, a_); })
++#define WR(f, T, m, a, v) do { u32 a_ = (a); T v_ = (v); \
++  if (a_ + 0x74000000u < (m)->fast_write_limit) *(T*)((m)->fast_base + a_) = v_; else f(m, a_, v_); } while (0)
+ )";
+ static_assert(offsetof(Ctx, pc) == 96 && offsetof(Ctx, t) == 148 && offsetof(Ctx, fr) == 152 &&
+               offsetof(Ctx, xf) == 216 && offsetof(Ctx, cycles) == 280);
+ // Memory is polymorphic, where offsetof is only conditionally supported; GCC and Clang support it.
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Winvalid-offsetof"
+-static_assert(offsetof(Memory, fast_ram) == 8 && offsetof(Memory, fast_stores) == 16 &&
+-              offsetof(Memory, fast_sq) == 24);
++static_assert(offsetof(Memory, fast_read_limit) == 32 && offsetof(Memory, fast_write_limit) == 36 &&
++              offsetof(Memory, fast_base) == 40);
+ #pragma GCC diagnostic pop
+ static_assert(offsetof(FunctionEntry, fn) == 8 && offsetof(FunctionEntry, signature) == 16 &&
+               offsetof(FunctionEntry, signature_words) == 24 && offsetof(FunctionEntry, end) == 28 &&
+@@ -221,8 +222,8 @@ const Helper kHelpers[] = {
+ 
+ #ifndef _WIN32
+ // Other C++ exceptions (a stop, a fault) do pass through generated frames, so the unwinder has to
+-// know them. Every function TinyCC emits keeps a frame pointer and saves nothing but it and the
+-// return address, so one description covers the whole text. (On Windows TinyCC registers its own
++// know them. Every function TinyCC emits here keeps a frame pointer and saves it, the return
++// address and the two registers that hold `c` and `m` (tinycc.patch), so one description covers the whole text. (On Windows TinyCC registers its own
+ // unwind table.)
+ void register_unwind(const void* begin, const void* end) {
+     static std::vector<u8>& f = *new std::vector<u8>;  // the unwinder keeps the address
+@@ -246,10 +247,12 @@ void register_unwind(const void* begin, const void* end) {
+     b({1, 0, 1, 0x78, 30});         // version, no augmentation, code 1, data -8, return in x30
+     b({0x0c, 29, 0xe0, 1});         // CFA = x29 + 224
+     b({0x80 | 29, 28, 0x80 | 30, 27});  // x29 at CFA-224, x30 at CFA-216
++    b({0x80 | 19, 8, 0x80 | 20, 7});    // x19 at CFA-64, x20 at CFA-56 (tinycc.patch)
+ #else
+     b({1, 0, 1, 0x78, 16});           // return address column
+     b({0x0c, 6, 16});                 // CFA = rbp + 16
+     b({0x80 | 6, 2, 0x80 | 16, 1});   // rbp at CFA-16, return address at CFA-8
++    b({0x80 | 3, 3, 0x80 | 14, 4});   // rbx at CFA-24, r14 at CFA-32 (tinycc.patch)
+ #endif
+     close(0);
+     const std::size_t fde = f.size();
+diff --git a/engine/jit/tinycc.patch b/engine/jit/tinycc.patch
+new file mode 100644
+index 0000000..5803c57
+--- /dev/null
++++ b/engine/jit/tinycc.patch
+@@ -0,0 +1,346 @@
++diff --git a/arm64-gen.c b/arm64-gen.c
++index 2eda97f..426c61c 100644
++--- a/arm64-gen.c
+++++ b/arm64-gen.c
++@@ -111,6 +111,36 @@ static uint32_t fltr(int r)
++     return r - TREG_F(0);
++ }
++ 
+++/* dreamcomp: a function whose parameters start with pointers named "c" and "m" (the processor state and
+++   the memory of the translated game) keeps them in x19 and x20. Both then are addresses like that of a
+++   local variable, with an offset in a range of their own, so a member access is one instruction. */
+++#define PIN_BASE 0x10000000
+++#define PIN_SIZE 0x08000000
+++static int arm64_pinned;
+++static int arm64_label; // the last place a jump may lead to: no peephole across it
+++
+++static int arm64_base(uint64_t *off)
+++{
+++    int64_t o = *off;
+++    if (o < PIN_BASE)
+++        return 29;
+++    *off = (o & (PIN_SIZE * 2 - 1));
+++    return o < 2 * PIN_BASE ? 19 : 20;
+++}
+++
+++ST_FUNC void arm64_set_label(void)
+++{
+++    arm64_label = ind;
+++}
+++
+++/* The instruction before this one, or 0 if a jump may lead to between them. */
+++static uint32_t arm64_previous(void)
+++{
+++    if (nocode_wanted || ind < 4 || ind <= arm64_label)
+++        return 0;
+++    return read32le(cur_text_section->data + ind - 4);
+++}
+++
++ // Add an instruction to text section:
++ ST_FUNC void o(unsigned int c)
++ {
++@@ -243,6 +273,8 @@ static void arm64_movimm(int r, uint64_t x)
++ // Patch all branches in list pointed to by t to branch to a:
++ ST_FUNC void gsym_addr(int t_, int a_)
++ {
+++    if (a_ > arm64_label)
+++        arm64_label = a_;
++     uint32_t t = t_;
++     uint32_t a = a_;
++     while (t) {
++@@ -527,10 +559,21 @@ ST_FUNC void load(int r, SValue *sv)
++     int sz = arm64_type_size(svtt);
++ 
++     if (svr == (VT_LOCAL | VT_LVAL)) {
+++        int base = arm64_base(&svcoff);
++         if (IS_FREG(r))
++-            arm64_ldrv(sz, fltr(r), 29, svcoff);
++-        else
++-            arm64_ldrx(sb, sz, intr(r), 29, svcoff);
+++            arm64_ldrv(sz, fltr(r), base, svcoff);
+++        else {
+++            // just stored from a register: take it from there
+++            uint32_t p = arm64_previous();
+++            if (sz >= 2 && svcoff - 1 >= (uint64_t)-256 - 1 &&
+++                (p & ~31u) == (0x38000000 | base << 5 | (svcoff & 511) << 12 | (uint32_t)sz << 30))
+++                o(ARM64_MOV_REG | (sz == 3 ? ARM64_SF(1) : 0) | intr(r) | (p & 31) << 16);
+++            else if (sz >= 2 && !(svcoff & ~(0xffful << sz)) &&
+++                (p & ~31u) == (0x39000000 | base << 5 | svcoff << (10 - sz) | (uint32_t)sz << 30))
+++                o(ARM64_MOV_REG | (sz == 3 ? ARM64_SF(1) : 0) | intr(r) | (p & 31) << 16);
+++            else
+++                arm64_ldrx(sb, sz, intr(r), base, svcoff);
+++        }
++         return;
++     }
++ 
++@@ -586,7 +629,16 @@ ST_FUNC void load(int r, SValue *sv)
++     }
++ 
++     if (svr == VT_LOCAL) {
++-        if (-svcoff < 0x1000)
+++        int base = arm64_base(&svcoff);
+++        if (base != 29) {
+++            if (!svcoff)
+++                o(ARM64_MOV_REG | ARM64_SF(1) | intr(r) | base << 16);
+++            else {
+++                assert(svcoff < 0x1000);
+++                o(ARM64_ADD_IMM | ARM64_SF(1) | ARM64_RN(base) | ARM64_RD(intr(r)) | ARM64_IMM12(svcoff));
+++            }
+++        }
+++        else if (-svcoff < 0x1000)
++             o(0xd10003a0 | intr(r) | -svcoff << 10); // sub x(r),x29,#...
++         else {
++             arm64_movimm(30, -svcoff); // use x30 for offset
++@@ -632,10 +684,11 @@ ST_FUNC void store(int r, SValue *sv)
++     int sz = arm64_type_size(svtt);
++ 
++     if (svr == (VT_LOCAL | VT_LVAL)) {
+++        int base = arm64_base(&svcoff);
++         if (IS_FREG(r))
++-            arm64_strv(sz, fltr(r), 29, svcoff);
+++            arm64_strv(sz, fltr(r), base, svcoff);
++         else
++-            arm64_strx(sz, intr(r), 29, svcoff);
+++            arm64_strx(sz, intr(r), base, svcoff);
++         return;
++     }
++ 
++@@ -1308,7 +1361,19 @@ ST_FUNC void gfunc_prolog(Sym *func_sym)
++         o(0xad0087e0 + i * 0x10000 + (i << 11) + (i << 1));
++     if (use_x8)
++         o(0xa90923e8); // stp x8,x8,[sp,#144]
++-    for (i = 0; i < last_int; i++)
+++    arm64_label = ind;
+++    arm64_pinned = 0;
+++    sym = func_type->ref->next;
+++    if (!variadic && last_int && sym && sym->next &&
+++        (sym->type.t & VT_BTYPE) == VT_PTR && (sym->next->type.t & VT_BTYPE) == VT_PTR &&
+++        !strcmp(get_tok_str(sym->v & ~SYM_FIELD, NULL), "c") &&
+++        !strcmp(get_tok_str(sym->next->v & ~SYM_FIELD, NULL), "m")) {
+++        arm64_pinned = 1;
+++        o(0xa90a53f3); // stp x19,x20,[sp,#160]
+++        o(0xaa0003f3); // mov x19,x0
+++        o(0xaa0103f4); // mov x20,x1
+++    }
+++    for (i = arm64_pinned; i < last_int; i++)
++         // stp x0,x1,[sp,#160], stp x2,x3,[sp,#176]
++         // stp x4,x5,[sp,#192], stp x6,x7,[sp,#208]
++         o(0xa90a07e0 + i * 0x10000 + (i << 11) + (i << 1));
++@@ -1321,6 +1386,13 @@ ST_FUNC void gfunc_prolog(Sym *func_sym)
++                    a[i] < 32 ? 16 + (a[i] - 16) / 2 * 16 :
++                    224 + ((a[i] - 32) >> 1 << 1));
++ 
+++        if (arm64_pinned && i <= 2)
+++        {
+++            Sym *p = sym_find(sym->v & ~SYM_FIELD);
+++            p->r = VT_LOCAL; // the address itself, not a variable that holds it
+++            p->c = i * PIN_BASE;
+++        }
+++        else
++         gfunc_set_param(sym, off, a[i] & 1);
++ 
++         if (a[i] < 16) {
++@@ -1600,6 +1672,8 @@ ST_FUNC void gfunc_epilog(void)
++             write32le(cur_text_section->data + i, ARM64_NOP); // nop
++         ind = saved_ind;
++     }
+++    if (arm64_pinned)
+++        o(0xa94a53b3); // ldp x19,x20,[x29,#160]
++     o(0x910003bf); // mov sp,x29
++     o(0xa8ce7bfd); // ldp x29,x30,[sp],#224
++ 
++@@ -1703,6 +1777,12 @@ ST_FUNC int gjmp_cond(int op, int t)
++     else {
++         uint32_t ll = (bt == VT_PTR || bt == VT_LLONG);
++         uint32_t a = intr(gv(RC_INT));
+++        uint32_t p = arm64_previous();
+++        if ((p & 0xffff0fff) == (0x1a9f07e0 | a)) { // cset wA,cond
+++            ind -= 4;
+++            o(0x54000040 | ((p >> 12 & 15) ^ !!inv)); // b.cond .+8
+++        }
+++        else
++         o(0x34000040 | a | !!inv << 24 | ll << 31); // cbz/cbnz wA,.+8
++     }
++     return gjmp(t);
++@@ -1733,6 +1813,19 @@ static int arm64_gen_opic(int op, uint32_t l, int rev, uint64_t val,
++ 
++     switch (op) {
++ 
+++    case TOK_EQ: case TOK_NE: case TOK_LT: case TOK_GE: case TOK_GT: case TOK_LE:
+++    case TOK_ULT: case TOK_UGE: case TOK_UGT: case TOK_ULE: {
+++        // The condition codes, inverted as cset wants them
+++        uint32_t cc = op == TOK_EQ ? 1 : op == TOK_NE ? 0 : op == TOK_LT ? 10 : op == TOK_GE ? 11 :
+++                      op == TOK_GT ? 13 : op == TOK_LE ? 12 : op == TOK_ULT ? 2 : op == TOK_UGE ? 3 :
+++                      op == TOK_UGT ? 9 : 8;
+++        if (rev || (val & ~0xfffull))
+++            return 0;
+++        o(0x7100001f | l << 31 | a << 5 | val << 10); // cmp a,#val
+++        o(0x1a9f07e0 | cc << 12 | x); // cset
+++        return 1;
+++    }
+++
++     case '+': {
++         uint32_t s = l ? val >> 63 : val >> 31;
++         val = s ? -val : val;
++diff --git a/tccgen.c b/tccgen.c
++index 8a953a0..9edb335 100644
++--- a/tccgen.c
+++++ b/tccgen.c
++@@ -175,8 +175,14 @@ ST_FUNC void gsym(int t)
++ }
++ 
++ /* Clear 'nocode_wanted' if current pc is a label */
+++#ifdef TCC_TARGET_ARM64
+++ST_FUNC void arm64_set_label(void);
+++#endif
++ static int gind()
++ {
+++#ifdef TCC_TARGET_ARM64
+++  arm64_set_label();
+++#endif
++   int t = ind;
++   CODE_ON();
++   if (debug_modes)
++diff --git a/tccpe.c b/tccpe.c
++index 701a76a..966de81 100644
++--- a/tccpe.c
+++++ b/tccpe.c
++@@ -1956,12 +1956,14 @@ static unsigned pe_add_unwind_info(TCCState *s1)
++         /* As our functions all have the same stackframe, we use one entry for all */
++         static const unsigned char uw_info[] = {
++             0x01, // UBYTE: 3 Version , UBYTE: 5 Flags
++-            0x04, // UBYTE Size of prolog
++-            0x02, // UBYTE Count of unwind codes
+++            0x13, // UBYTE Size of prolog
+++            0x06, // UBYTE Count of unwind codes
++             0x05, // UBYTE: 4 Frame Register (rbp), UBYTE: 4 Frame Register offset (scaled)
++             // USHORT * n Unwind codes array (descending order)
++             // 0x0b, 0x01, 0xff, 0xff, // stack size
++             // UBYTE offset of end of instr in prolog + 1, UBYTE:4 operation, UBYTE:4 info
+++            0x13, 0xe4, 0x03, 0x00, // UWOP_SAVE_NONVOL r14 at rbp + 24 (dreamcomp, see x86_64-gen.c)
+++            0x0f, 0x34, 0x02, 0x00, // UWOP_SAVE_NONVOL rbx at rbp + 16
++             0x04, 0x03, // 3:0 UWOP_SET_FPREG (mov rsp -> rbp)
++             0x01, 0x50, // 0:5 UWOP_PUSH_NONVOL (push rbp)
++         };
++diff --git a/x86_64-gen.c b/x86_64-gen.c
++index f0c8451..ee5581a 100644
++--- a/x86_64-gen.c
+++++ b/x86_64-gen.c
++@@ -215,6 +215,29 @@ ST_FUNC void gen_le64(int64_t c)
++     g(c >> 56);
++ }
++ 
+++/* dreamcomp: a function whose parameters start with pointers named "c" and "m" (the processor state and
+++   the memory of the translated game) keeps them in rbx and r14. Both then are addresses like that of a
+++   local variable, with an offset in a range of their own, so a member access is one instruction.
+++   The registers are saved where pe_add_unwind_info() and the engine's unwind entry (jit.cpp) say. */
+++#define PIN_BASE 0x10000000
+++static int func_pinned;
+++
+++static int pinned_params(Sym *sym)
+++{
+++    sym = sym->next;
+++    return !func_var && sym && sym->next &&
+++        (sym->type.t & VT_BTYPE) == VT_PTR && (sym->next->type.t & VT_BTYPE) == VT_PTR &&
+++        !strcmp(get_tok_str(sym->v & ~SYM_FIELD, NULL), "c") &&
+++        !strcmp(get_tok_str(sym->next->v & ~SYM_FIELD, NULL), "m");
+++}
+++
+++static void pinned_param(Sym *sym, int i)
+++{
+++    sym = sym_find(sym->v & ~SYM_FIELD);
+++    sym->r = VT_LOCAL; /* the address itself, not a variable that holds it */
+++    sym->c = (i + 1) * PIN_BASE;
+++}
+++
++ static void orex(int ll, int r, int r2, int b)
++ {
++     if ((r & VT_VALMASK) >= VT_CONST)
++@@ -330,6 +353,19 @@ static void gen_modrm_impl(int opcode, int ll, int op_reg_0, int r, Sym *sym, in
++         return;
++     }
++ 
+++    if ((r & VT_VALMASK) == VT_LOCAL && c >= PIN_BASE) {
+++        int base = c >= 2 * PIN_BASE ? 14 : 3; /* r14, rbx */
+++        c &= PIN_BASE - 1;
+++        orex(ll, base, op_reg_0, opcode);
+++        if (c == (signed char)c) {
+++            o(0x40 | op_reg | (base & 7));
+++            g(c);
+++        } else {
+++            oad(0x80 | op_reg | (base & 7), c);
+++        }
+++        return;
+++    }
+++
++     orex(ll, r, op_reg_0, opcode);
++ 
++     if ((r & VT_VALMASK) == VT_CONST) {
++@@ -958,10 +994,23 @@ void gfunc_prolog(Sym *func_sym)
++         addr += 8;
++     }
++ 
+++    func_pinned = reg_param_index == 0 && pinned_params(sym);
+++    if (func_pinned) {
+++        o(0x105d8948); /* mov %rbx, 16(%rbp) */
+++        o(0x1875894c); /* mov %r14, 24(%rbp) */
+++        o(0xcb8948); /* mov %rcx, %rbx */
+++        o(0xd68949); /* mov %rdx, %r14 */
+++    }
++     /* define parameters */
++     while ((sym = sym->next) != NULL) {
++         type = &sym->type;
++         bt = type->t & VT_BTYPE;
+++        if (func_pinned && reg_param_index < 2) {
+++            pinned_param(sym, reg_param_index);
+++            addr += 8;
+++            reg_param_index++;
+++            continue;
+++        }
++         size = gfunc_arg_size(type);
++         if (!using_regs(size)) {
++             if (reg_param_index < REGN) {
++@@ -1013,6 +1062,10 @@ void gfunc_epilog(void)
++         gen_bounds_epilog();
++ #endif
++ 
+++    if (func_pinned) {
+++        o(0x105d8b48); /* mov 16(%rbp), %rbx */
+++        o(0x18758b4c); /* mov 24(%rbp), %r14 */
+++    }
++     o(0xc9); /* leave */
++     if (func_ret_sub == 0) {
++         o(0xc3); /* ret */
++@@ -1528,9 +1581,21 @@ void gfunc_prolog(Sym *func_sym)
++         func_vc = loc;
++         reg_param_index++;
++     }
+++    func_pinned = reg_param_index == 0 && pinned_params(sym);
+++    if (func_pinned) {
+++        loc = -16;
+++        o(0xf85d8948); /* mov %rbx, -8(%rbp) */
+++        o(0xf075894c); /* mov %r14, -16(%rbp) */
+++        o(0xfb8948); /* mov %rdi, %rbx */
+++        o(0xf68949); /* mov %rsi, %r14 */
+++    }
++     /* define parameters */
++     while ((sym = sym->next) != NULL) {
++         type = &sym->type;
+++        if (func_pinned && reg_param_index < 2) {
+++            pinned_param(sym, reg_param_index++);
+++            continue;
+++        }
++         mode = classify_x86_64_arg(type, NULL, &size, &align, &reg_count);
++         switch (mode) {
++         case x86_64_mode_sse:
++@@ -1594,6 +1659,10 @@ void gfunc_epilog(void)
++     if (tcc_state->do_bounds_check)
++         gen_bounds_epilog();
++ #endif
+++    if (func_pinned) {
+++        o(0xf85d8b48); /* mov -8(%rbp), %rbx */
+++        o(0xf0758b4c); /* mov -16(%rbp), %r14 */
+++    }
++     o(0xc9); /* leave */
++     if (func_ret_sub == 0) {
++         o(0xc3); /* ret */
+diff --git a/engine/runtime/include/dream/runtime/mem/dc_memory.h b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+index 306e7e8..28885bd 100644
+--- a/engine/runtime/include/dream/runtime/mem/dc_memory.h
++++ b/engine/runtime/include/dream/runtime/mem/dc_memory.h
+@@ -249,6 +249,9 @@ public:
+         fast_ram = disabled ? nullptr : ram_.get();
+         fast_stores = fast_ram && !journaling && !hash_writes && !(on_watch_write && watch_lo < watch_hi);
+         fast_sq = fast_stores ? &sq_[0][0] : nullptr;
++        fast_read_limit = fast_ram ? kFastLimit : 0;
++        fast_write_limit = fast_stores ? kFastLimit : 0;
++        fast_base = reinterpret_cast<std::uintptr_t>(fast_ram) - 0x8C000000u;
+     }
+     void set_journaling(bool on) noexcept {
+         journaling = on;
+diff --git a/engine/runtime/include/dream/runtime/memory.h b/engine/runtime/include/dream/runtime/memory.h
+index 02f9b63..8aea540 100644
+--- a/engine/runtime/include/dream/runtime/memory.h
++++ b/engine/runtime/include/dream/runtime/memory.h
+@@ -31,6 +31,12 @@ public:
+     // fight, 96 % of the stores that missed the RAM path -- and each went through the virtual slow
+     // path and the general address decoder to copy 4 bytes.
+     std::uint32_t* fast_sq = nullptr;
++    // The same fast path for code translated at start (engine/jit): an access at `a` in main RAM's usual place
++    // is `fast_base[a]` if a - 0x8C000000 is below the limit. One comparison answers both "is it RAM" and "is the
++    // fast path on" (else the limit is 0). The last bytes of RAM take the slow path, so no size has to be looked at.
++    static constexpr std::uint32_t kFastLimit = 0x01000000u - 7;
++    std::uint32_t fast_read_limit = 0, fast_write_limit = 0;
++    std::uintptr_t fast_base = 0;
+     static constexpr bool is_sq(std::uint32_t a) noexcept { return (a & 0xFC000000u) == 0xE0000000u; }
+     static constexpr bool is_ram(std::uint32_t a) noexcept {
+         // Area 3 through P0-P3 only: P4 (0xE0000000 up) is never RAM, whatever its bits say.
+-- 
+2.54.0 (Apple Git-157)
+

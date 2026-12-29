@@ -14,6 +14,7 @@ tcc=engine/third_party/tinycc
 git init -q $tcc
 git -C $tcc fetch -q --depth 1 https://github.com/TinyCC/tinycc.git 09f3b967f6969f646cabadce6b8ce7807939023a
 git -C $tcc checkout -q FETCH_HEAD
+git -C $tcc apply ../../jit/tinycc.patch   # keeps the game's registers and memory at hand: far fewer instructions
 # Its own build turns its built-in definitions into C strings with this small tool.
 cc -w -DC2STR -o $tcc/c2str.exe $tcc/conftest.c
 $tcc/c2str.exe $tcc/include/tccdefs.h $tcc/tccdefs_.h
