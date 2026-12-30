@@ -30,8 +30,8 @@ build() { # Name, Quelle, Bauordner, Ziel, Schalter
 }
 build spiel . build mspacman_boot "${port[@]}"
 build engine dreamcomp/engine build-tests all "${flags[@]}" -DDREAM_BUILD_TESTS=ON
-for t in neighbours random_levels new_maze; do
-  c++ -std=c++20 -O2 -Isrc -Idreamcomp/engine/runtime/include tests/${t}_test.cpp dreamcomp/engine/runtime/src/mem/dc_memory.cpp -o "$out/$t" 2> "$out/$t.build" ||
+for t in neighbours random_levels new_maze glow signs; do
+  c++ -std=c++20 -O2 -Isrc -Idreamcomp/engine/runtime/include -Idreamcomp/engine/render/include tests/${t}_test.cpp dreamcomp/engine/runtime/src/mem/dc_memory.cpp -o "$out/$t" 2> "$out/$t.build" ||
     { cat "$out/$t.build" >&2; exit 1; }
 done
 
@@ -44,6 +44,8 @@ if [ -f $levels/levels.txt ]; then
   "$out/new_maze" $levels > "$out/new_maze.log" 2>&1 & p4=$!
 fi
 check "Nachbarbereiche" wait $p1
+check "Leuchten der grossen Pillen" "$out/glow"
+check "Tafeln ueber den Toren" "$out/signs"
 wait $p2; code=$?
 check "Engine ($(grep -c 'Skipped *[0-9.]* sec' "$out/engine.log") uebersprungen)" test $code -eq 0
 if [ -f $levels/levels.txt ]; then

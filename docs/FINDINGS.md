@@ -1,11 +1,11 @@
-# Status and findings (2026-12-29)
+# Status and findings (2026-12-30)
 
 ## Status
 - **macOS (M1):** runs. `scripts/build-mac.sh` creates `dist/Ms. Pac-Man Maze Madness.app`.
 - **Linux, Steam Deck** (2026-12-25): `scripts/build-linux.sh` creates the AppImage `dist/MsPacMan-Linux-x86_64.AppImage`, which needs glibc 2.36.
   Tested in an x86-64 Debian container (Rosetta, software Vulkan). An earlier version, still a folder, was played on a real Deck.
   Version 0.2.4 was measured on a real Deck in desktop mode, see "Steam Deck: measured", and then played there by hand without complaints.
-  Version 0.3.0 was played there by hand too, without complaints.
+  Versions 0.3.0 and 0.3.1 were played there by hand too, without complaints.
 - **RecompLauncher** (2026-12-25): the packages contain `recomplauncher.json`. With `RECOMPLAUNCHER_DATA` set, settings, memory card,
   key bindings and graphics cache (`cache/`) go to that folder. The launcher writes `settings.ini` as `key=value`; the game reads it. A wrong
   disc ends with exit code 20 there, 3 otherwise. Checked by hand in the launcher's way, not with the launcher itself.
@@ -100,6 +100,37 @@ Measured with `--write-hash`, `--rtc-seed 1000000`, fixed keys, 6,000 frames: ti
 - Planks, trampoline and dot shadows are translucent surfaces. The Dreamcast sorts them per pixel, while the
   renderer compared only one average value per triangle: half of the ring disappeared under the planks.
 - Place to check: first world, second section, planks to the right of the square with the flower boxes.
+- Triangles that cut each other have no right order at all. Many walls of the pyramid levels are sent as translucent surfaces (alpha 255),
+  and the glow of a power pellet (additive, facing the camera) stands slanted in them: whole wall triangles jumped in front of the glow and
+  back while walking, a dark wedge that flickered. Such triangles are now cut along the line where they meet
+  (`split_crossing_polygons`, `engine/render/src/display_list.cpp`); `DREAM_NO_SPLIT=1` turns it off for comparison.
+- Cut that way, the glow of a pellet next to a wall ends in a straight edge, as its depths say: it faces the camera, which looks down, so
+  its upper part leans into the wall. `src/glow.h` moves the upper corners forward in the finished picture, as if the surface stood upright;
+  the game itself computes as before. "Play all original" and the original view keep the edge. A field behind the pellet stays where it is,
+  or the glow would cover the pellet. The glow is recognised by blend word 0x849024D3 with color FFFFFF00; the pellet follows
+  directly after it (0x3480244A, same center). The texture address differs between levels (0x040A52D0, in the ice cave 0x040C2050).
+- In the ice cave a pellet bobs so low that it sinks into the floor together with its glow. Both are drawn in front of the floor now, by a
+  distance that also covers a floor somewhat higher than the pellet; much more, and the glow cuts through the next small dot. At the lowest
+  point a faint edge remains in the outermost glow.
+- The same glow in another color (FFB5B5B5) surrounds figures, e.g. on an electric shock. It keeps its straight edge at the floor as in the
+  original: moved forward it outshines the figure, and moved forward only below, the edge turns into a slanted one (both tried).
+- Sorting used to fail on explosions and flames, e.g. a crate behind the fire showing through it. Two causes: a hundred large additive
+  sheets on one spot used up the limit of compared pairs, and then nothing at all was sorted; and triangles that face away, which are never
+  drawn, took part and closed rings that have no right order. Additive surfaces are no longer compared with each other, nor shadows
+  (`blend_group`: the order makes no difference there), and culled triangles are left out (`faces_away`).
+- Search through all levels: a test build jumps into every section, walks about by itself and compares each picture with the depth order per
+  pixel. Places that were wrong: section 07_01 (fire), 04_10 and 04_11 (explosion), 02_04, 05_05, 15_04, 20_06.
+- In-between frames (display above 60 Hz) were missing in two cases, in every level. After a hit the character blinks: it is sent opaque in
+  one frame and half transparent in the next, so 224 triangles change the list and 49 more the blend word; pairing in list order lost its
+  place and took the wrong pairs for a camera cut. And while walking the game adds and drops pieces of the world: they stayed where they
+  were, a seam opened, and the frame was dropped (ice cave: every other one). Pairing now finds its place again behind a long insertion and
+  across the two lists, and a new piece moves with the neighbours whose corners it shares (`engine/render/src/interpolate.cpp`).
+- An additional `dream::host::Extension` changes the key of the saved states and makes older ones unusable; ports use `PortInfo::on_frame`.
+- Place to check: area 100b, power pellet in the upper left corner, while going up beside the striped block below the gate.
+- Not faults of the port, checked there: the dark discs around the torches are in the level's data (color 1c0d24), and the black corner at
+  the upper left has no surface in the level.
+- Ice cave, not faults of the port: the crystals show their flat undersides (the ice has a gap exactly there, nothing lies behind them),
+  light bands run over them, and the light on the ice has hard triangular edges; the original view shows the same.
 
 ## Memory addresses (US)
 - Energy 8C2405C0 (byte, full 0x46), lives 8C23ED08, path node of the character 8C240578, next one 8C24057C.
@@ -443,6 +474,17 @@ computes correctly; the flaw is in the original code of the Dreamcast version:
 - Windows, checked under Wine: 21 pictures, the run stands still while the game is played. `std::filesystem` gives whole seconds for the
   time of a file in the Windows build, so the state just saved looked older than the opened menu; `changed_at` asks SDL instead.
   Under Rosetta the resumed run sometimes ends with "invalid gdt selector index", an error of Rosetta; the game then starts it again.
+
+## Signs above the gates
+- A gate shows how many dots it needs: a dot, the number, a dot. The sign is flat, turns to the camera and is wider than the gate,
+  so its ends are stuck in the pillars; of "285" in the pyramid only the "8" was whole. The original has this too, and "Play all
+  original" keeps it.
+- Digits and shadow are strips without texture (tsp 20800000, isp 90000001), each at exactly one depth, at least 20 in a row. The
+  counters at the edge of the screen are made the same way but lie at the very front (z from 0.1).
+- `src/signs.h` brings digits, shadow and both dots 6 % forward in the finished picture (z times 1.06); nothing moves on screen.
+- Why 6 %: measured in 177 sections, 67 of them with signs, 1563 pictures. With 6 % the signs are whole at all the gates
+  looked at. At 10 % a distant sign shows through a crate in section 16_07.
+- Rope bridge, branches, ropes and the laboratory table really stand in front and still hide the sign.
 
 ## Notes
 - Hooks at the exit (`@exit`) do not run if the function switches tasks in between and is continued later.

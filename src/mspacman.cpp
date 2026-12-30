@@ -14,6 +14,8 @@
 #include "dream/runtime/state.h"
 #include "dream/runtime/system.h"
 #include "aside.h"
+#include "glow.h"
+#include "signs.h"
 #include "new_maze.h"
 #include "neighbours.h"
 #include "pacman_player.h"
@@ -29,6 +31,8 @@ bool g_level_view = false;  // gerade wird die Kamera fuer den eigenen Bereich e
 
 // Bei 4:3 genau 1: Die Division allein ergab 0,9999998, und das Spiel rechnete nicht mehr bitgleich.
 void set_aspect(dream::System&, float aspect) { g_squeeze = aspect < 4.0f / 3.0f + 0.01f ? 1.0f : (4.0f / 3.0f) / aspect; }
+
+mspacman::GlowCamera g_glow_camera;  // aus der Kameramatrix des Levels
 
 // Soundeffekte: siehe die Hooks am Ende der Datei. Aus heisst: wie auf der Disc.
 bool g_fix_effects = true;
@@ -331,6 +335,12 @@ const dreamcomp::PortInfo kInfo = [] {
     p.level_open = [](int id) { return (g_travel.open >> id & 1) != 0; };
     p.open_levels = "all_levels";
     p.on_vblank = &on_vblank;
+    p.on_frame = [](dream::render::Frame& frame) {
+        if (dreamcomp::original_picture())
+            return;
+        mspacman::upright_glows(frame, g_glow_camera);
+        mspacman::lift_signs(frame);
+    };
     p.rest_lo = 0x8C03B81A;  // wartet auf das naechste Bild, siehe wait_frame
     p.rest_hi = 0x8C03B840;
     p.state = &keep_state;
@@ -361,6 +371,8 @@ DC_HOOK_EXIT(perspective) {
     for (std::uint32_t i = 0; i < 16; ++i)
         view[i] = dreamcomp::read_f32(m, g_matrix + 4 * i);
     g_neighbours.camera(view);
+    // Waagerecht von der Kamera weg: die Richtung in der Ebene, die auf dem Bild nicht zur Seite geht.
+    g_glow_camera = {view[5], view[7], view[8] * view[1] - view[0] * view[9], view[8] * view[3] - view[0] * view[11]};
     // Das Feld, auf dem die Figur steht: x, Hoehe, z als 16 Bit. Ausserhalb des Bildes gilt es nicht.
     g_subject = 0.0f;
     if (const std::uint32_t field = m.read32(0x8C240578); in_ram(field)) {

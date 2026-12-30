@@ -30,6 +30,7 @@ F3 shows the original view while you play.
   with their characters.
 - **Higher resolution:** a multiple of the console's 640×480. The default is 2x.
 - **In-between frames** for displays with 120 Hz or more. The game itself always runs at 60.
+- **Fewer picture faults:** the numbers above the gates and the glow of the power pellets are no longer cut off by walls.
 - **Miniature and Toy look:** shows the world like a small model on a table, in four strengths.
 - **Screen effects:** scanlines, VGA monitor, Trinitron, television, arcade, video cable, handheld, black and
   white; also curved glass and a TV or arcade cabinet frame.
@@ -73,7 +74,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | 0.3.0 played on a Deck; speed measured there with a recorded game (0.2.4) and in a level (0.3.0) |
+| **Steam Deck** | Nothing else | 0.3.1 played on a Deck; speed measured there with a recorded game (0.2.4) and in a level (0.3.1) |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
@@ -191,7 +192,7 @@ Building needs no disc, and the built programs contain no game code or game data
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 29 patches from `patches/`, fetches the C
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 30 patches from `patches/`, fetches the C
    compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
    libchdr, which the disc tools for development use:
 

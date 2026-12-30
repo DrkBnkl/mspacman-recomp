@@ -1,0 +1,1339 @@
+From 88de7c4d3182ea447daff0c26992ef7860f84fdc Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 21:46:39 +0100
+Subject: [PATCH] fix(render): translucent surfaces keep their order,
+ in-between frames stay
+
+Triangles that cross are cut along the line where they meet, and those that cannot matter (additive among
+themselves, darkening among themselves, facing away) no longer use up the limit of the sorting. Pairing for the
+in-between frames copes with blinking characters and with pieces of the world that come and go.
+A port may change the finished picture (PortInfo::on_frame, original_picture).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/engine-changes.md                        |   1 +
+ engine/render/CMakeLists.txt                  |   2 +-
+ .../include/dream/render/display_list.h       |  12 +
+ .../render/include/dream/render/interpolate.h |   2 +
+ .../include/dream/render/translucent_order.h  |  24 +-
+ .../include/dream/render/vk/offscreen.h       |   1 +
+ engine/render/src/display_list.cpp            | 147 ++++++++
+ engine/render/src/interpolate.cpp             | 325 +++++++++++++++---
+ engine/render/src/translucent_order.cpp       | 193 ++++++++---
+ engine/render/src/vk/offscreen.cpp            |   8 +-
+ engine/render/src/vk/renderer.cpp             |   5 +-
+ engine/render/tests/test_display_list.cpp     |  65 ++++
+ engine/render/tests/test_interpolate.cpp      | 123 +++++++
+ .../render/tests/test_translucent_order.cpp   |  31 ++
+ include/dreamcomp/port.h                      |   5 +
+ src/core.cpp                                  |   3 +
+ 16 files changed, 855 insertions(+), 92 deletions(-)
+ create mode 100644 engine/render/tests/test_interpolate.cpp
+
+diff --git a/docs/engine-changes.md b/docs/engine-changes.md
+index 850b865..ca32a78 100644
+--- a/docs/engine-changes.md
++++ b/docs/engine-changes.md
+@@ -131,3 +131,4 @@ None yet.
+ | 2026-12-26 | `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/runtime/include/dream/runtime/maple/maple.h`, `engine/runtime/src/maple/maple.cpp`, `engine/runtime/boot/boot_main.cpp` | Every pad keeps its seat (player) while others come and go, and gets it back when it reconnects (serial number, else model). While seat 1 is empty, the next pad drives player 1 as well. When player 1's pad drops out of a game with several pads, port A stops answering for half a second (`Bus::unplug`), so the title pauses | Pads were numbered by the list of connected ones: one pad dropping out for a moment gave every player another character | not offered yet |
+ | 2026-12-28 | `engine/jit/tinycc.patch` (new), `engine/jit/src/jit.cpp`, `engine/runtime/include/dream/runtime/memory.h`, `engine/runtime/include/dream/runtime/mem/dc_memory.h`, `docs/start-time-translation.md` | TinyCC keeps the guest registers and the memory object in host registers (ARM64, x86-64); an access to main memory needs one comparison (`fast_read_limit`, `fast_write_limit`) | The translated game takes clearly less time on the CPU; what it computes is unchanged | not offered yet |
+ | 2026-12-29 | `engine/render/include/dream/render/vk/pads.h` (new), `engine/render/src/vk/pads.cpp` (new), `engine/render/include/dream/render/vk/window.h`, `engine/render/src/vk/window.cpp`, `engine/render/CMakeLists.txt`, `engine/render/tests/test_pads.cpp` (new) | With a guest thread, only the window's thread reads the pads and sends rumble; `Window::poll()` copies the last state. `pump_events()` no longer holds its queue's lock while SDL looks for events | SDL's Steam Deck driver holds the joystick lock for 3 to 8 ms every few frames; the guest thread waited and about 3 % of the frames came late (4 of 9299 now) | not offered yet |
++| 2026-12-30 | `engine/render/include/dream/render/translucent_order.h`, `engine/render/src/translucent_order.cpp`, `engine/render/include/dream/render/display_list.h`, `engine/render/src/display_list.cpp`, `engine/render/include/dream/render/interpolate.h`, `engine/render/src/interpolate.cpp`, `engine/render/src/vk/renderer.cpp`, `engine/render/include/dream/render/vk/offscreen.h`, `engine/render/src/vk/offscreen.cpp`, `engine/render/tests/` | Translucent triangles that cross are cut where they meet (`DREAM_NO_SPLIT=1` turns it off); additive surfaces are not compared with each other, nor darkening ones, and triangles facing away are left out. In-between frames: pairing finds its place again behind a long insertion and across the opaque and translucent lists, and new pieces of the world move with their neighbours | Walls flickered in front of a glow, an explosion switched the sorting off for the whole picture, and blinking characters or a moving camera dropped in-between frames | not offered yet |
+diff --git a/engine/render/CMakeLists.txt b/engine/render/CMakeLists.txt
+index 4b8cb5e..fefa120 100644
+--- a/engine/render/CMakeLists.txt
++++ b/engine/render/CMakeLists.txt
+@@ -27,7 +27,7 @@ add_library(dream::render ALIAS dream_render)
+ 
+ # The device-independent half is tested on every runner, with or without a GPU.
+ if(DREAM_BUILD_TESTS)
+-  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_translucent_order.cpp tests/test_look.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
++  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_translucent_order.cpp tests/test_interpolate.cpp tests/test_look.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
+   target_link_libraries(dream_render_tests PRIVATE dream::render)
+   target_include_directories(dream_render_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+   dream_target_defaults(dream_render_tests)
+diff --git a/engine/render/include/dream/render/display_list.h b/engine/render/include/dream/render/display_list.h
+index e30aa24..8659168 100644
+--- a/engine/render/include/dream/render/display_list.h
++++ b/engine/render/include/dream/render/display_list.h
+@@ -118,6 +118,18 @@ bool polygon_tiles(const Frame& frame, const Polygon& polygon);
+ // Modifier-volume triangles are clipped the same way (their pieces in their place).
+ std::size_t clip_far_polygons(Frame& frame, float limit = 2048.0f);
+ 
++// Whether the hardware leaves out triangle `k` of a strip because it faces away (culling modes 2
++// and 3; dreamcomp). Such a triangle must not take part in the sorting either: the unseen back of
++// a figure closed rings of triangles that had a right order without it.
++bool faces_away(const Frame& frame, const Polygon& polygon, std::uint32_t k);
++
++// Cuts translucent triangles that pass through each other along the line where they meet
++// (dreamcomp), so that every piece lies wholly before or behind the other and can be sorted. The
++// PowerVR sorts each pixel and needs none of this. Ms. Pac-Man's glow around a power pellet stands
++// slanted in a wall that is sent as translucent too: whole wall triangles jumped in front of the
++// glow and back as the camera moved. Returns false, leaving `out` alone, when nothing crosses.
++bool split_crossing_polygons(const Frame& frame, Frame& out);
++
+ // Feed it the same 32-byte chunks the Tile Accelerator FIFO receives.
+ class DisplayList {
+ public:
+diff --git a/engine/render/include/dream/render/interpolate.h b/engine/render/include/dream/render/interpolate.h
+index 2e2e590..67781b7 100644
+--- a/engine/render/include/dream/render/interpolate.h
++++ b/engine/render/include/dream/render/interpolate.h
+@@ -20,6 +20,7 @@ struct StripPair {
+     std::uint32_t list = 0;  // list index
+     std::uint32_t a = 0;     // polygon index in the older frame's list
+     std::uint32_t b = 0;     // polygon index in the newer frame's list
++    std::uint32_t list_a = 0;  // the older frame's list; another one when the strip changed lists
+ };
+ 
+ struct MatchStats {
+@@ -58,6 +59,7 @@ struct BlendStats {
+     bool cut = false;
+     std::uint32_t uv_mismatched_strips = 0;  // paired by words, refused by texture coordinates
+     std::uint32_t repaired_strips = 0;       // paired by texture coordinates out of list order
++    std::uint32_t carried_strips = 0;        // new in this frame, moved along with their neighbours
+     float unblended_share = 0.0f;            // of the drawn screen area, in a moving scene
+     bool torn = false;                       // dropped: too much would be left unblended
+ };
+diff --git a/engine/render/include/dream/render/translucent_order.h b/engine/render/include/dream/render/translucent_order.h
+index cfdde61..02a9b24 100644
+--- a/engine/render/include/dream/render/translucent_order.h
++++ b/engine/render/include/dream/render/translucent_order.h
+@@ -10,20 +10,40 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <span>
++#include <utility>
+ #include <vector>
+ 
+ namespace dream::render {
+ 
+ struct SortTriangle {
+     float x[3], y[3], z[3];  // screen position and 1/w: larger is nearer
++    // Triangles of the same group, other than 0, look the same in either order (blend_group):
++    // they are not compared with each other.
++    std::uint8_t group = 0;
+ };
+ 
++// 1 for blending that only adds to the picture, 2 for blending that only darkens it by a factor,
++// 0 for all else. An explosion is a hundred large additive sheets on one spot: compared with each
++// other they alone used up max_pairs, and the whole picture went unsorted.
++constexpr std::uint8_t blend_group(std::uint32_t tsp) {
++    const std::uint32_t src = tsp >> 29, dst = (tsp >> 26) & 7u;
++    if (dst == 1u && (src == 1u || src == 4u || src == 5u))  // one, or a factor of its own alpha
++        return 1;
++    return src == 0u && dst >= 2u && dst <= 5u ? 2 : 0;  // what is there, times its colour or alpha
++}
++
+ // `triangles` come in the order to use when nothing else decides (back to front by one depth).
+ // Returns their indices, back to front. Triangles that cut each other or overlap in a ring have
+-// no right order: those keep the given one. Gives up, returning the given order, when more than
+-// `max_pairs` pairs would have to be compared.
++// no right order: those keep the given one (split_crossing_polygons cuts the former beforehand).
++// Gives up, returning the given order, when more than `max_pairs` pairs would have to be compared.
+ std::vector<std::uint32_t> translucent_order(std::span<const SortTriangle> triangles,
+                                              std::span<const std::uint32_t> submission,
+                                              std::size_t max_pairs = 20000);
+ 
++// The pairs that cut each other: one is nearer by more than kCrossingDepth (a share of 1/w) in one
++// part of where they overlap, and farther in another. Empty past `max_pairs`, as above.
++inline constexpr float kCrossingDepth = 2e-4f;
++std::vector<std::pair<std::uint32_t, std::uint32_t>> translucent_crossings(
++    std::span<const SortTriangle> triangles, std::size_t max_pairs = 20000);
++
+ }  // namespace dream::render
+diff --git a/engine/render/include/dream/render/vk/offscreen.h b/engine/render/include/dream/render/vk/offscreen.h
+index 65228df..2df611f 100644
+--- a/engine/render/include/dream/render/vk/offscreen.h
++++ b/engine/render/include/dream/render/vk/offscreen.h
+@@ -68,6 +68,7 @@ public:
+ 
+ private:
+     Context* ctx_ = nullptr;
++    Frame split_;  // the frame with crossing translucent triangles cut (dreamcomp)
+     VkExtent2D extent_{};
+     AttachmentImage colour_, depth_;
+     // The toy look (dreamcomp, look.h), made the first time it is switched on. The scene then
+diff --git a/engine/render/src/display_list.cpp b/engine/render/src/display_list.cpp
+index f539b0e..1752d23 100644
+--- a/engine/render/src/display_list.cpp
++++ b/engine/render/src/display_list.cpp
+@@ -3,8 +3,10 @@
+ #include <cmath>
+ #include "dream/render/display_list.h"
+ 
++#include "dream/render/translucent_order.h"
+ #include <algorithm>
+ #include <cstring>
++#include <unordered_map>
+ 
+ namespace dream::render {
+ 
+@@ -683,4 +685,149 @@ std::size_t clip_far_polygons(Frame& frame, float limit) {
+     return clipped;
+ }
+ 
++bool faces_away(const Frame& frame, const Polygon& polygon, std::uint32_t k) {
++    const std::uint32_t mode = (polygon.isp >> 27) & 3u;
++    if (mode < 2u)
++        return false;
++    const Vertex* v = &frame.vertices[polygon.first + k];
++    const double area = (double(v[1].x) - v[0].x) * (double(v[2].y) - v[0].y) -
++                        (double(v[2].x) - v[0].x) * (double(v[1].y) - v[0].y);
++    // Every second triangle of a strip is wound the other way round.
++    const bool negative = (k & 1u) ? area > 0 : area < 0, positive = (k & 1u) ? area < 0 : area > 0;
++    return mode == 2u ? negative : positive;
++}
++
++bool split_crossing_polygons(const Frame& frame, Frame& out) {
++    constexpr auto kList = static_cast<unsigned>(ListType::Translucent);
++    const std::vector<Polygon>& list = frame.lists[kList];
++    struct Source {
++        std::uint32_t polygon, index;  // strip triangle `index` of that polygon
++        bool covers;                   // blended "source over": what is behind it may vanish
++        float area;
++    };
++    std::vector<SortTriangle> triangles;
++    std::vector<Source> sources;
++    for (std::uint32_t n = 0; n < list.size(); ++n) {
++        const Polygon& p = list[n];
++        const std::uint32_t src = p.tsp >> 29, dst = (p.tsp >> 26) & 7u;
++        for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
++            if (faces_away(frame, p, k))
++                continue;
++            const Vertex* v = &frame.vertices[p.first + k];
++            SortTriangle t{};
++            bool finite = true;
++            for (int c = 0; c < 3; ++c) {
++                t.x[c] = v[c].x;
++                t.y[c] = v[c].y;
++                t.z[c] = v[c].z;
++                finite = finite && std::isfinite(v[c].x) && std::isfinite(v[c].y) && std::isfinite(v[c].z);
++            }
++            if (!finite)
++                continue;
++            const float area = std::fabs((t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) -
++                                         (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]));
++            t.group = blend_group(p.tsp);
++            triangles.push_back(t);
++            sources.push_back({n, k, (src == 4u || src == 1u) && dst == 5u, area});
++        }
++    }
++    const auto crossings = translucent_crossings(triangles);
++    if (crossings.empty())
++        return false;
++
++    // Which of the two to cut: rather a glow or a shadow than a surface that covers, where a
++    // rounding gap along the cut could show; else the smaller one. Several triangles of one wall
++    // ask for the same cut, and only the first of them then finds something to do.
++    constexpr std::size_t kMostPieces = 64;
++    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> cuts;  // triangle, by which
++    for (const auto& [a, b] : crossings) {
++        const Source &sa = sources[a], &sb = sources[b];
++        const bool cut_a = sa.covers != sb.covers ? !sa.covers : sa.area <= sb.area;
++        cuts[cut_a ? a : b].push_back(cut_a ? b : a);
++    }
++
++    out = frame;
++    std::vector<Polygon>& to = out.lists[kList];
++    to.clear();
++    std::unordered_map<std::uint64_t, std::uint32_t> cut_of;  // polygon and strip triangle
++    std::vector<std::uint8_t> touched(list.size(), 0);
++    for (const auto& [t, by] : cuts) {
++        cut_of[(std::uint64_t{sources[t].polygon} << 32) | sources[t].index] = t;
++        touched[sources[t].polygon] = 1;
++    }
++    for (std::uint32_t n = 0; n < list.size(); ++n) {
++        const Polygon& p = list[n];
++        if (!touched[n]) {
++            to.push_back(p);
++            continue;
++        }
++        float strip_min = 1e30f;
++        for (std::uint32_t k = 0; k < p.count; ++k)
++            strip_min = std::min(strip_min, frame.vertices[p.first + k].z);
++        for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
++            // Wound as the strip draws it (odd ones are reversed).
++            std::uint32_t ia = p.first + k, ib = p.first + k + 1;
++            const std::uint32_t ic = p.first + k + 2;
++            if (k & 1u)
++                std::swap(ia, ib);
++            const Vertex corner[3] = {frame.vertices[ia], frame.vertices[ib], frame.vertices[ic]};
++            Polygon t = p;
++            t.count = 3;
++            t.sort_strip = std::isnan(p.sort_strip) ? strip_min : p.sort_strip;
++            const auto cut = cut_of.find((std::uint64_t{n} << 32) | k);
++            if (cut == cut_of.end()) {
++                if (std::isnan(p.sort_triangle))
++                    t.sort_triangle = (corner[0].z + corner[1].z + corner[2].z) * (1.0f / 3.0f);
++                t.first = static_cast<std::uint32_t>(out.vertices.size());
++                out.vertices.insert(out.vertices.end(), corner, corner + 3);
++                to.push_back(t);
++                continue;
++            }
++            std::vector<std::vector<ClipVertex>> pieces{
++                {to_clip(corner[0]), to_clip(corner[1]), to_clip(corner[2])}};
++            for (const std::uint32_t other : cuts[cut->second]) {
++                const SortTriangle& o = triangles[other];
++                const double ax = double(o.x[1]) - o.x[0], ay = double(o.y[1]) - o.y[0];
++                const double bx = double(o.x[2]) - o.x[0], by = double(o.y[2]) - o.y[0];
++                const double az = double(o.z[1]) - o.z[0], bz = double(o.z[2]) - o.z[0];
++                const double area = ax * by - bx * ay;
++                const double dx = (az * by - bz * ay) / area, dy = (ax * bz - bx * az) / area;
++                const auto before = [&](const ClipVertex& v) {
++                    return v.z - (o.z[0] + dx * (v.x - o.x[0]) + dy * (v.y - o.y[0]));
++                };
++                const auto behind = [&](const ClipVertex& v) { return -before(v); };
++                std::vector<std::vector<ClipVertex>> next;
++                for (auto& piece : pieces) {
++                    bool nearer = false, farther = false;
++                    for (const ClipVertex& v : piece) {
++                        const double d = before(v), least = kCrossingDepth * std::fabs(v.z);
++                        nearer = nearer || d > least;
++                        farther = farther || d < -least;
++                    }
++                    if (!nearer || !farther || pieces.size() + next.size() >= kMostPieces) {
++                        next.push_back(std::move(piece));
++                        continue;
++                    }
++                    auto rest = piece;
++                    clip_edge(piece, before);
++                    clip_edge(rest, behind);
++                    next.push_back(std::move(piece));
++                    next.push_back(std::move(rest));
++                }
++                pieces.swap(next);
++            }
++            for (const auto& piece : pieces)
++                for (std::size_t i = 1; i + 1 < piece.size(); ++i) {
++                    t.first = static_cast<std::uint32_t>(out.vertices.size());
++                    for (const ClipVertex* v : {&piece[0], &piece[i], &piece[i + 1]})
++                        out.vertices.push_back(from_clip(*v));
++                    t.sort_triangle = static_cast<float>(
++                        (piece[0].z + piece[i].z + piece[i + 1].z) * (1.0 / 3.0));
++                    to.push_back(t);
++                }
++        }
++    }
++    return true;
++}
++
+ }  // namespace dream::render
+diff --git a/engine/render/src/interpolate.cpp b/engine/render/src/interpolate.cpp
+index 502a3bc..89a5a55 100644
+--- a/engine/render/src/interpolate.cpp
++++ b/engine/render/src/interpolate.cpp
+@@ -1,4 +1,5 @@
+ #include "dream/render/interpolate.h"
++#include "dream/render/translucent_order.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -28,49 +29,258 @@ std::uint64_t uv_key(const Frame& f, const Polygon& p) {
+     return h;
+ }
+ 
++// The same strip drawn another way, say half transparent: only what its shape says.
++bool alike(const Polygon& a, const Polygon& b) {
++    return a.count == b.count && a.tcw == b.tcw && ((a.pcw ^ b.pcw) & 8u) == 0;
++}
++
++// In about the same place: light running over a crystal moves its texture coordinates.
++bool near_by(const Frame& fa, const Polygon& a, const Frame& fb, const Polygon& b) {
++    const Vertex &va = fa.vertices[a.first], &vb = fb.vertices[b.first];
++    return std::abs(va.x - vb.x) < 16.0f && std::abs(va.y - vb.y) < 16.0f;
++}
++
++bool same_uv(const Frame& fa, const Polygon& a, const Frame& fb, const Polygon& b) {
++    if (((b.pcw >> 3) & 1u) == 0)
++        return true;
++    const Vertex &va = fa.vertices[a.first], &vb = fb.vertices[b.first];
++    return std::abs(va.u - vb.u) < 1e-3f && std::abs(va.v - vb.v) < 1e-3f;
++}
++
++// Pieces of the world that were not in the older frame, because the game adds and drops them as
++// the camera moves, go along with their neighbours (dreamcomp). Left where the newer frame has
++// them they opened a seam, and the whole in-between frame was dropped: while walking, every other
++// one. A corner shared with a blended strip gives the motion; what touches none takes that of the
++// nearest corner at about the same depth.
++void carry_along(const Frame& newer, Frame& out, std::vector<std::vector<std::uint8_t>>& blended,
++                 std::uint32_t& carried) {
++    struct Motion {
++        float x, y, z;  // z as a factor
++    };
++    auto corner = [](const Vertex& v) {
++        std::uint32_t x, y;
++        std::memcpy(&x, &v.x, 4);
++        std::memcpy(&y, &v.y, 4);
++        return (std::uint64_t{x} << 32) | y;
++    };
++    auto finite = [](const Vertex& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && v.z > 0.0f; };
++    std::unordered_map<std::uint64_t, std::uint32_t> at;  // corner, a vertex that has moved there
++    struct Strip {
++        std::uint32_t list, index;
++    };
++    std::vector<Strip> open;
++    auto learn = [&](const Polygon& p) {
++        for (std::uint32_t k = 0; k < p.count; ++k)
++            if (finite(newer.vertices[p.first + k]))
++                at.emplace(corner(newer.vertices[p.first + k]), p.first + k);
++    };
++    for (std::uint32_t l = 0; l < out.lists.size(); ++l)
++        for (std::uint32_t i = 0; i < out.lists[l].size(); ++i) {
++            if (blended[l][i])
++                learn(out.lists[l][i]);
++            else
++                open.push_back({l, i});
++        }
++    if (open.empty() || at.empty())
++        return;
++    auto motion_of = [&](std::uint32_t n) {
++        const Vertex &from = newer.vertices[n], &to = out.vertices[n];
++        return Motion{to.x - from.x, to.y - from.y, to.z / from.z};
++    };
++    auto same_depth = [](float a, float b) { return a < 1.1f * b && b < 1.1f * a; };
++    // Moves a strip: each corner by its own neighbour, the rest by `rest`.
++    auto move = [&](const Strip& s, const Motion& rest) {
++        const Polygon& p = out.lists[s.list][s.index];
++        for (std::uint32_t k = 0; k < p.count; ++k) {
++            const Vertex& v = newer.vertices[p.first + k];
++            if (!finite(v))
++                continue;
++            const auto found = at.find(corner(v));
++            const Motion m = found != at.end() && same_depth(newer.vertices[found->second].z, v.z)
++                                 ? motion_of(found->second) : rest;
++            Vertex& o = out.vertices[p.first + k];
++            o.x = v.x + m.x;
++            o.y = v.y + m.y;
++            o.z = v.z * m.z;
++        }
++        blended[s.list][s.index] = 1;
++        ++carried;
++        learn(p);
++    };
++    // From neighbour to neighbour into the new piece.
++    for (int pass = 0; pass < 8 && !open.empty(); ++pass) {
++        const std::size_t before = open.size();
++        std::erase_if(open, [&](const Strip& s) {
++            const Polygon& p = out.lists[s.list][s.index];
++            for (std::uint32_t k = 0; k < p.count; ++k) {
++                const Vertex& v = newer.vertices[p.first + k];
++                const auto found = finite(v) ? at.find(corner(v)) : at.end();
++                if (found == at.end() || !same_depth(newer.vertices[found->second].z, v.z))
++                    continue;
++                move(s, motion_of(found->second));
++                return true;
++            }
++            return false;
++        });
++        if (open.size() == before)
++            break;
++    }
++    if (open.empty())
++        return;
++    constexpr float kCell = 48.0f;
++    auto cell = [](float x, float y) {
++        const auto c = [](float a) { return static_cast<std::int32_t>(std::floor(std::clamp(a, -4096.0f, 4096.0f) / kCell)) + 128; };
++        return static_cast<std::uint32_t>(c(x) * 256 + c(y));
++    };
++    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> grid;
++    for (const auto& [key, n] : at)
++        grid[cell(newer.vertices[n].x, newer.vertices[n].y)].push_back(n);
++    for (const Strip& s : open) {
++        const Vertex& v = newer.vertices[out.lists[s.list][s.index].first];
++        if (!finite(v))
++            continue;
++        float best = kCell * kCell;
++        std::uint32_t nearest = 0;
++        for (int dx = -1; dx <= 1; ++dx)
++            for (int dy = -1; dy <= 1; ++dy) {
++                const auto found = grid.find(cell(v.x + kCell * static_cast<float>(dx), v.y + kCell * static_cast<float>(dy)));
++                if (found == grid.end())
++                    continue;
++                for (const std::uint32_t n : found->second) {
++                    const Vertex& w = newer.vertices[n];
++                    const float d = (w.x - v.x) * (w.x - v.x) + (w.y - v.y) * (w.y - v.y);
++                    // Equally near: the first in the list, whatever the order in the table.
++                    if (same_depth(w.z, v.z) && (d < best || (d == best && n < nearest)))
++                        best = d, nearest = n;
++                }
++            }
++        if (best < kCell * kCell)
++            move(s, motion_of(nearest));
++    }
++}
++
++// Walks two lists in step and calls `pair(i, j)` for the strips that agree. After a few extra
++// strips on either side it goes on at the nearest place, up to `window` further. A longer
++// insertion, such as a whole figure (dreamcomp), is passed only when three strips in a row agree
++// by `sure` behind it; `budget` bounds that search when nothing agrees any more.
++template <class Same, class Sure, class Pair>
++void walk(std::size_t na, std::size_t nb, unsigned window, Same same_at, Sure sure, Pair pair) {
++    constexpr std::size_t kRun = 3;
++    std::size_t i = 0, j = 0, budget = 8 * (na + nb);
++    auto run = [&](std::size_t x, std::size_t y) {
++        if (x + kRun > na || y + kRun > nb) return false;
++        for (std::size_t k = 0; k < kRun; ++k)
++            if (!sure(x + k, y + k)) return false;
++        return true;
++    };
++    while (i < na && j < nb) {
++        if (same_at(i, j)) {
++            pair(i++, j++);
++            continue;
++        }
++        // The nearest resynchronisation: older has extra strips, or newer has new ones.
++        std::size_t skip_a = 0, skip_b = 0;
++        bool changed = false;  // strips replaced one for one: no skip
++        for (unsigned d = 1; d <= window; ++d) {
++            if (i + d < na && same_at(i + d, j)) {
++                skip_a = d;
++                break;
++            }
++            if (j + d < nb && same_at(i, j + d)) {
++                skip_b = d;
++                break;
++            }
++            changed = changed || (i + d < na && j + d < nb && same_at(i + d, j + d));
++        }
++        if (!skip_a && !skip_b && !changed)
++            for (std::size_t d = window + 1; (i + d < na || j + d < nb) && budget > 0; ++d, --budget) {
++                if (run(i + d, j)) {
++                    skip_a = d;
++                    break;
++                }
++                if (run(i, j + d)) {
++                    skip_b = d;
++                    break;
++                }
++            }
++        if (skip_a)
++            i += skip_a;
++        else if (skip_b)
++            j += skip_b;
++        else {
++            ++i;
++            ++j;
++        }
++    }
++}
++
+ }  // namespace
+ 
+ MatchStats match_frames(const Frame& older, const Frame& newer, unsigned window,
+                         std::vector<StripPair>& out) {
+     out.clear();
+     MatchStats st;
++    std::vector<std::vector<std::uint32_t>> left_a(newer.lists.size()), left_b(newer.lists.size());
+     for (std::uint32_t l = 0; l < newer.lists.size(); ++l) {
+         const auto& A = older.lists[l];
+         const auto& B = newer.lists[l];
+         st.strips_a += static_cast<std::uint32_t>(A.size());
+         st.strips_b += static_cast<std::uint32_t>(B.size());
+         for (const auto& p : B) st.vertices_b += p.count;
+-        std::size_t i = 0, j = 0;
+-        while (i < A.size() && j < B.size()) {
+-            if (same(A[i], B[j])) {
+-                out.push_back({l, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
++        std::vector<std::uint8_t> used_a(A.size(), 0), used_b(B.size(), 0);
++        walk(
++            A.size(), B.size(), window,
++            // Or blended another way, but the same piece in the same place: part of a blinking figure.
++            [&](std::size_t i, std::size_t j) {
++                return same(A[i], B[j]) || (alike(A[i], B[j]) && near_by(older, A[i], newer, B[j]) &&
++                                            same_uv(older, A[i], newer, B[j]));
++            },
++            [&](std::size_t i, std::size_t j) {
++                return alike(A[i], B[j]) &&
++                       (near_by(older, A[i], newer, B[j]) ||
++                        (((B[j].pcw >> 3) & 1u) && same_uv(older, A[i], newer, B[j])));
++            },
++            [&](std::size_t i, std::size_t j) {
++                out.push_back({l, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), l});
+                 ++st.matched;
+                 st.matched_vertices += B[j].count;
+-                ++i;
+-                ++j;
+-                continue;
+-            }
+-            // The nearest resynchronisation: older has extra strips, or newer has new ones.
+-            std::size_t skip_a = 0, skip_b = 0;
+-            for (unsigned d = 1; d <= window; ++d) {
+-                if (i + d < A.size() && same(A[i + d], B[j])) {
+-                    skip_a = d;
+-                    break;
+-                }
+-                if (j + d < B.size() && same(A[i], B[j + d])) {
+-                    skip_b = d;
+-                    break;
++                used_a[i] = used_b[j] = 1;
++            });
++        for (std::uint32_t i = 0; i < A.size(); ++i)
++            if (!used_a[i]) left_a[l].push_back(i);
++        for (std::uint32_t j = 0; j < B.size(); ++j)
++            if (!used_b[j]) left_b[l].push_back(j);
++    }
++    // A figure that blinks is opaque in one frame and translucent in the next (dreamcomp). What is
++    // left over is compared across the lists; only long runs count, single strips prove nothing.
++    constexpr std::size_t kLeastRun = 8;
++    constexpr auto kOpaque = static_cast<std::uint32_t>(ListType::Opaque);
++    constexpr auto kTranslucent = static_cast<std::uint32_t>(ListType::Translucent);
++    for (const auto& [la, lb] : {std::pair{kOpaque, kTranslucent}, std::pair{kTranslucent, kOpaque}}) {
++        const auto &ia = left_a[la], &ib = left_b[lb];
++        if (ia.size() < kLeastRun || ib.size() < kLeastRun) continue;
++        auto fits = [&](std::size_t i, std::size_t j) {
++            const Polygon &a = older.lists[la][ia[i]], &b = newer.lists[lb][ib[j]];
++            return alike(a, b) && same_uv(older, a, newer, b);
++        };
++        std::vector<StripPair> found;
++        auto keep = [&] {
++            if (found.size() >= kLeastRun)
++                for (const auto& p : found) {
++                    out.push_back(p);
++                    ++st.matched;
++                    st.matched_vertices += newer.lists[lb][p.b].count;
+                 }
+-            }
+-            if (skip_a)
+-                i += skip_a;
+-            else if (skip_b)
+-                j += skip_b;
+-            else {
+-                ++i;
+-                ++j;
+-            }
+-        }
++            found.clear();
++        };
++        std::size_t next_i = 0, next_j = 0;
++        walk(ia.size(), ib.size(), window, fits, fits, [&](std::size_t i, std::size_t j) {
++            if (i != next_i || j != next_j) keep();
++            found.push_back({lb, ia[i], ib[j], la});
++            next_i = i + 1;
++            next_j = j + 1;
++        });
++        keep();
+     }
+     return st;
+ }
+@@ -84,7 +294,7 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+     std::vector<float> motion;
+     motion.reserve(pairs.size());
+     for (const auto& p : pairs) {
+-        const Vertex& va = older.vertices[older.lists[p.list][p.a].first];
++        const Vertex& va = older.vertices[older.lists[p.list_a][p.a].first];
+         const Vertex& vb = newer.vertices[newer.lists[p.list][p.b].first];
+         if (vb.x >= 0.0f && vb.x <= 640.0f && vb.y >= 0.0f && vb.y <= 480.0f)
+             motion.push_back(std::hypot(vb.x - va.x, vb.y - va.y));
+@@ -124,7 +334,7 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+     std::vector<std::vector<std::uint8_t>> blended(out.lists.size());
+     for (std::size_t l = 0; l < out.lists.size(); ++l) blended[l].assign(out.lists[l].size(), 0);
+     for (const auto& p : pairs) {
+-        const Polygon& pa = older.lists[p.list][p.a];
++        const Polygon& pa = older.lists[p.list_a][p.a];
+         const Polygon& pb = out.lists[p.list][p.b];
+         bool ok = true;
+         const bool uv_checked = opt.match_uv && ((pb.pcw >> 3) & 1u);
+@@ -141,7 +351,7 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+             }
+         }
+         // A sprite with twins is paired by position below, not by list order.
+-        if (uv_checked && duplicate_uv(p.list, pb))
++        if (uv_checked && p.list_a == p.list && duplicate_uv(p.list, pb))
+             continue;
+         const float jump = uv_checked && unique_uv(p.list, pb) ? opt.max_jump_uv : opt.max_jump;
+         for (std::uint32_t k = 0; k < pb.count && ok; ++k) {
+@@ -206,21 +416,50 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+                     const float dx = ca[x].first - cb[y].first, dy = ca[x].second - cb[y].second;
+                     return dx * dx + dy * dy;
+                 };
+-                auto nearest_a = [&](std::size_t y) {
+-                    std::size_t best = 0;
+-                    for (std::size_t x = 1; x < ca.size(); ++x)
+-                        if (d2(x, y) < d2(best, y)) best = x;
++                // Only a twin within max_jump counts, so a grid of that size finds it: comparing each
++                // with each took 9 ms for a swarm of hundreds. Equally near: the first one.
++                auto cell = [&](float x, float y) {
++                    const auto c = [&](float v) {
++                        return static_cast<std::uint64_t>(static_cast<std::int64_t>(
++                            std::floor(std::clamp(v, -1e6f, 1e6f) / opt.max_jump)) + (1 << 24));
++                    };
++                    return (c(x) << 32) | c(y);
++                };
++                using Grid = std::unordered_map<std::uint64_t, std::vector<std::uint32_t>>;
++                auto fill = [&](const std::vector<std::pair<float, float>>& c) {
++                    Grid g;
++                    for (std::uint32_t n = 0; n < c.size(); ++n)
++                        g[cell(c[n].first, c[n].second)].push_back(n);
++                    return g;
++                };
++                const Grid ga = fill(ca), gb = fill(cb);
++                constexpr std::size_t kNone = ~std::size_t{0};
++                auto nearest = [&](const Grid& g, const std::pair<float, float>& at, auto distance) {
++                    std::size_t best = kNone;
++                    float least = 0.0f;
++                    for (int dx = -1; dx <= 1; ++dx)
++                        for (int dy = -1; dy <= 1; ++dy) {
++                            const auto found = g.find(cell(at.first + opt.max_jump * static_cast<float>(dx),
++                                                           at.second + opt.max_jump * static_cast<float>(dy)));
++                            if (found == g.end())
++                                continue;
++                            for (const std::uint32_t n : found->second) {
++                                const float d = distance(n);
++                                if (best == kNone || d < least || (d == least && n < best))
++                                    best = n, least = d;
++                            }
++                        }
+                     return best;
+                 };
++                auto nearest_a = [&](std::size_t y) {
++                    return nearest(ga, cb[y], [&](std::size_t x) { return d2(x, y); });
++                };
+                 auto nearest_b = [&](std::size_t x) {
+-                    std::size_t best = 0;
+-                    for (std::size_t y = 1; y < cb.size(); ++y)
+-                        if (d2(x, y) < d2(x, best)) best = y;
+-                    return best;
++                    return nearest(gb, ca[x], [&](std::size_t y) { return d2(x, y); });
+                 };
+                 for (std::size_t y = 0; y < cb.size(); ++y) {
+                     const std::size_t x = nearest_a(y);
+-                    if (nearest_b(x) != y || d2(x, y) > opt.max_jump * opt.max_jump)
++                    if (x == kNone || nearest_b(x) != y || !(d2(x, y) <= opt.max_jump * opt.max_jump))
+                         continue;
+                     const Polygon& pa = A[as[x]];
+                     const Polygon& pb = B[bs[y]];
+@@ -300,6 +539,8 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+             }
+         }
+     }
++    if (stats.median_motion > 0.5f)
++        carry_along(newer, out, blended, stats.carried_strips);
+     // Tear test: on-screen vertices of strips left as the newer frame has them. Only meaningful
+     // when the scene moves; a still scene blends to itself either way.
+     if (stats.median_motion > 0.5f) {
+@@ -312,6 +553,10 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
+         for (std::size_t l = 0; l < out.lists.size(); ++l)
+             for (std::size_t i = 0; i < out.lists[l].size(); ++i) {
+                 const Polygon& pb = newer.lists[l][i];
++                // A light or a shadow only brightens or darkens what is there: one that has just
++                // appeared stays where it is without opening a seam (dreamcomp).
++                if (l == static_cast<std::size_t>(ListType::Translucent) && blend_group(pb.tsp) != 0)
++                    continue;
+                 double area = 0.0;
+                 for (std::uint32_t k = 0; k + 2 < pb.count; ++k) {
+                     const Vertex& a = newer.vertices[pb.first + k];
+diff --git a/engine/render/src/translucent_order.cpp b/engine/render/src/translucent_order.cpp
+index 3f1aa0c..e314543 100644
+--- a/engine/render/src/translucent_order.cpp
++++ b/engine/render/src/translucent_order.cpp
+@@ -18,6 +18,8 @@ struct Prepared {
+     float area;        // twice the signed area
+     float ox, oy, oz;  // depth = oz + dx * (x - ox) + dy * (y - oy)
+     float dx, dy;
++    float z0, z1;  // the farthest and the nearest corner
++    std::uint8_t group;
+     bool usable;
+ };
+ 
+@@ -27,6 +29,8 @@ Prepared prepare(const SortTriangle& t) {
+     p.x1 = std::max({t.x[0], t.x[1], t.x[2]});
+     p.y0 = std::min({t.y[0], t.y[1], t.y[2]});
+     p.y1 = std::max({t.y[0], t.y[1], t.y[2]});
++    p.z0 = std::min({t.z[0], t.z[1], t.z[2]});
++    p.z1 = std::max({t.z[0], t.z[1], t.z[2]});
+     const float ax = t.x[1] - t.x[0], ay = t.y[1] - t.y[0], az = t.z[1] - t.z[0];
+     const float bx = t.x[2] - t.x[0], by = t.y[2] - t.y[0], bz = t.z[2] - t.z[0];
+     p.area = ax * by - bx * ay;
+@@ -38,13 +42,31 @@ Prepared prepare(const SortTriangle& t) {
+     p.ox = t.x[0];
+     p.oy = t.y[0];
+     p.oz = t.z[0];
++    p.group = t.group;
+     return p;
+ }
+ 
+-// -1: a is behind b, 1: in front, 0: they do not overlap by a visible amount; 2: the same depth.
+-int compare(const SortTriangle& ta, const Prepared& a, const SortTriangle& tb, const Prepared& b) {
+-    // a, clipped by the three edges of b.
+-    Point poly[8], next[8];
++float depth_at(const Prepared& t, float x, float y) {
++    return t.oz + t.dx * (x - t.ox) + t.dy * (y - t.oy);
++}
++
++// True when an edge of `b` has all of `a` on its outer side: neighbours in a wall, mostly.
++bool edge_between(const SortTriangle& ta, const SortTriangle& tb, const Prepared& b) {
++    const float side = b.area > 0 ? 1.0f : -1.0f;
++    for (int e = 0; e < 3; ++e) {
++        const float ex = tb.x[e], ey = tb.y[e];
++        const float fx = side * (tb.x[(e + 1) % 3] - ex), fy = side * (tb.y[(e + 1) % 3] - ey);
++        if ((fx * (ta.y[0] - ey) - fy * (ta.x[0] - ex) <= 0) & (fx * (ta.y[1] - ey) - fy * (ta.x[1] - ex) <= 0) &
++            (fx * (ta.y[2] - ey) - fy * (ta.x[2] - ex) <= 0))
++            return true;
++    }
++    return false;
++}
++
++// Where two triangles overlap on the screen: a, clipped by the three edges of b. Returns the
++// number of corners in `poly`, 0 when they do not overlap by a visible amount.
++int overlap(const SortTriangle& ta, const SortTriangle& tb, const Prepared& b, Point (&poly)[8]) {
++    Point next[8];
+     int n = 3;
+     for (int i = 0; i < 3; ++i)
+         poly[i] = {ta.x[i], ta.y[i]};
+@@ -69,27 +91,121 @@ int compare(const SortTriangle& ta, const Prepared& a, const SortTriangle& tb, c
+     }
+     if (n < 3)
+         return 0;
+-    float area = 0, cx = 0, cy = 0;
++    float area = 0;
+     for (int i = 0; i < n; ++i) {
+         const Point &p = poly[i], &q = poly[(i + 1) % n];
+         area += p.x * q.y - q.x * p.y;
+-        cx += p.x;
+-        cy += p.y;
+     }
+     // Neighbours in a strip share an edge: a sliver of overlap from rounding decides nothing.
+-    if (std::fabs(area) < 0.1f)
++    return std::fabs(area) < 0.1f ? 0 : n;
++}
++
++// -1: a is behind b, 1: in front, 0: they do not overlap by a visible amount; 2: the same depth.
++int compare(const SortTriangle& ta, const Prepared& a, const SortTriangle& tb, const Prepared& b) {
++    if (edge_between(ta, tb, b) || edge_between(tb, ta, a))
++        return 0;
++    Point poly[8];
++    const int n = overlap(ta, tb, b, poly);
++    if (n == 0)
+         return 0;
++    float cx = 0, cy = 0;
++    for (int i = 0; i < n; ++i) {
++        cx += poly[i].x;
++        cy += poly[i].y;
++    }
+     cx /= static_cast<float>(n);
+     cy /= static_cast<float>(n);
+-    const float za = a.oz + a.dx * (cx - a.ox) + a.dy * (cy - a.oy);
+-    const float zb = b.oz + b.dx * (cx - b.ox) + b.dy * (cy - b.oy);
++    const float za = depth_at(a, cx, cy);
++    const float zb = depth_at(b, cx, cy);
+     if (std::fabs(za - zb) <= 2e-6f * std::max(std::fabs(za), std::fabs(zb)))
+         return 2;
+     return za < zb ? -1 : 1;
+ }
+ 
++// True when no corner of `t` is before the plane of `other`, or none is behind it.
++bool one_side(const SortTriangle& t, const Prepared& other) {
++    bool before = false, behind = false;
++    for (int k = 0; k < 3; ++k) {
++        const float d = t.z[k] - depth_at(other, t.x[k], t.y[k]);
++        before = before || d > 0;
++        behind = behind || d < 0;
++    }
++    return !before || !behind;
++}
++
++// Calls `meet(i, j)` for every two triangles whose bounding boxes overlap, sweeping from the top
++// of the screen, and that are not of one group; with `near_in_depth` only for those whose depth
++// ranges overlap too. False when there are more than `max_pairs` of them.
++template <bool near_in_depth, class Meet>
++bool sweep(const std::vector<Prepared>& prepared, std::size_t max_pairs, Meet meet) {
++    std::vector<std::uint32_t> by_top;
++    by_top.reserve(prepared.size());
++    for (std::uint32_t i = 0; i < prepared.size(); ++i)
++        if (prepared[i].usable)
++            by_top.push_back(i);
++    std::sort(by_top.begin(), by_top.end(), [&](std::uint32_t a, std::uint32_t b) {
++        return prepared[a].y0 < prepared[b].y0;
++    });
++    // What the inner loop looks at, side by side: nearly all of the time goes there.
++    struct Active {
++        float x0, x1, y1, z0, z1;
++        std::uint32_t index;
++        std::uint8_t group;
++    };
++    std::vector<Active> active(by_top.size());
++    std::size_t count = 0, pairs = 0;
++    for (const std::uint32_t i : by_top) {
++        const Prepared& a = prepared[i];
++        std::size_t kept = 0;
++        for (std::size_t k = 0; k < count; ++k) {
++            const Active b = active[k];
++            if (b.y1 <= a.y0)
++                continue;
++            active[kept++] = b;
++            if ((b.x1 <= a.x0) | (b.x0 >= a.x1) | ((a.group != 0) & (b.group == a.group)))
++                continue;
++            if constexpr (near_in_depth)
++                if ((b.z1 <= a.z0) | (b.z0 >= a.z1))
++                    continue;
++            if (++pairs > max_pairs)
++                return false;
++            meet(i, b.index);
++        }
++        count = kept;
++        active[count++] = {a.x0, a.x1, a.y1, a.z0, a.z1, i, a.group};
++    }
++    return true;
++}
++
+ }  // namespace
+ 
++std::vector<std::pair<std::uint32_t, std::uint32_t>> translucent_crossings(
++    std::span<const SortTriangle> triangles, std::size_t max_pairs) {
++    std::vector<Prepared> prepared(triangles.size());
++    for (std::size_t i = 0; i < triangles.size(); ++i)
++        prepared[i] = prepare(triangles[i]);
++    std::vector<std::pair<std::uint32_t, std::uint32_t>> found;
++    const bool all = sweep<true>(prepared, max_pairs, [&](std::uint32_t i, std::uint32_t j) {
++        if (one_side(triangles[i], prepared[j]) || one_side(triangles[j], prepared[i]))
++            return;
++        Point poly[8];
++        const int n = overlap(triangles[i], triangles[j], prepared[j], poly);
++        bool nearer = false, farther = false;
++        for (int k = 0; k < n; ++k) {
++            const float a = depth_at(prepared[i], poly[k].x, poly[k].y);
++            const float b = depth_at(prepared[j], poly[k].x, poly[k].y);
++            const float least = kCrossingDepth * std::max(std::fabs(a), std::fabs(b));
++            nearer = nearer || a - b > least;
++            farther = farther || b - a > least;
++        }
++        if (nearer && farther)
++            found.push_back({i, j});
++    });
++    if (!all)
++        found.clear();
++    return found;
++}
++
+ std::vector<std::uint32_t> translucent_order(std::span<const SortTriangle> triangles,
+                                              std::span<const std::uint32_t> submission,
+                                              std::size_t max_pairs) {
+@@ -102,49 +218,32 @@ std::vector<std::uint32_t> translucent_order(std::span<const SortTriangle> trian
+     std::vector<Prepared> prepared(n);
+     for (std::uint32_t i = 0; i < n; ++i)
+         prepared[i] = prepare(triangles[i]);
+-    // Sweep from the top of the screen: only triangles whose rows overlap can meet.
+-    std::vector<std::uint32_t> by_top;
+-    by_top.reserve(n);
+-    for (std::uint32_t i = 0; i < n; ++i)
+-        if (prepared[i].usable)
+-            by_top.push_back(i);
+-    std::sort(by_top.begin(), by_top.end(), [&](std::uint32_t a, std::uint32_t b) {
+-        return prepared[a].y0 < prepared[b].y0;
+-    });
+-
+     std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;  // behind, in front
+-    std::vector<std::uint32_t> waiting(n, 0), active;
+-    std::size_t pairs = 0;
++    edges.reserve(std::size_t{n} * 8);
++    std::vector<std::uint32_t> waiting(n, 0);
+     bool changed = false;
+-    for (const std::uint32_t i : by_top) {
+-        const Prepared& a = prepared[i];
+-        std::erase_if(active, [&](std::uint32_t j) { return prepared[j].y1 <= a.y0; });
+-        for (const std::uint32_t j : active) {
+-            const Prepared& b = prepared[j];
+-            if (b.x1 <= a.x0 || b.x0 >= a.x1)
+-                continue;
+-            if (++pairs > max_pairs)
+-                return given;
+-            int c = compare(triangles[i], a, triangles[j], b);
+-            if (c == 0)
+-                continue;
+-            if (c == 2)  // the same depth: what the game sent later is on top
+-                c = submission[i] < submission[j] ? -1 : 1;
+-            const std::uint32_t behind = c < 0 ? i : j, front = c < 0 ? j : i;
+-            edges.push_back({behind, front});
+-            ++waiting[front];
+-            changed = changed || behind > front;
+-        }
+-        active.push_back(i);
+-    }
+-    if (!changed)
++    const bool all = sweep<false>(prepared, max_pairs, [&](std::uint32_t i, std::uint32_t j) {
++        int c = compare(triangles[i], prepared[i], triangles[j], prepared[j]);
++        if (c == 0)
++            return;
++        if (c == 2)  // the same depth: what the game sent later is on top
++            c = submission[i] < submission[j] ? -1 : 1;
++        const std::uint32_t behind = c < 0 ? i : j, front = c < 0 ? j : i;
++        edges.push_back({behind, front});
++        ++waiting[front];
++        changed = changed || behind > front;
++    });
++    if (!all || !changed)
+         return given;
+ 
+-    std::sort(edges.begin(), edges.end());
+-    std::vector<std::uint32_t> first(n + 1, 0);
++    // Grouped by the one behind; within a group the order does not matter.
++    std::vector<std::uint32_t> first(n + 1, 0), fronts(edges.size());
+     for (const auto& e : edges)
+         ++first[e.first + 1];
+     std::partial_sum(first.begin(), first.end(), first.begin());
++    std::vector<std::uint32_t> place(first.begin(), first.end() - 1);
++    for (const auto& e : edges)
++        fronts[place[e.first]++] = e.second;
+ 
+     std::priority_queue<std::uint32_t, std::vector<std::uint32_t>, std::greater<>> ready;
+     std::vector<std::uint8_t> done(n, 0);
+@@ -169,7 +268,7 @@ std::vector<std::uint32_t> translucent_order(std::span<const SortTriangle> trian
+         done[i] = 1;
+         order.push_back(i);
+         for (std::uint32_t e = first[i]; e < first[i + 1]; ++e) {
+-            const std::uint32_t f = edges[e].second;
++            const std::uint32_t f = fronts[e];
+             if (--waiting[f] == 0 && !done[f])
+                 ready.push(f);
+         }
+diff --git a/engine/render/src/vk/offscreen.cpp b/engine/render/src/vk/offscreen.cpp
+index 8b36a57..2d0d573 100644
+--- a/engine/render/src/vk/offscreen.cpp
++++ b/engine/render/src/vk/offscreen.cpp
+@@ -2,6 +2,7 @@
+ #include "dream/render/vk/offscreen.h"
+ 
+ #include <cstdio>
++#include <cstdlib>
+ 
+ namespace dream::render::vk {
+ 
+@@ -238,7 +239,12 @@ void Offscreen::destroy() {
+     ctx_ = nullptr;
+ }
+ 
+-bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry) {
++bool Offscreen::render(Renderer& renderer, const Frame& given, const FrameGeometry& geometry) {
++    // Only when the hardware sorts, and only here: what blends two frames into one matches their
++    // polygons, which the pieces would upset. DREAM_NO_SPLIT=1 leaves crossing triangles whole.
++    static const bool no_split = std::getenv("DREAM_NO_SPLIT") != nullptr;
++    const Frame& frame =
++        geometry.autosort && !no_split && split_crossing_polygons(given, split_) ? split_ : given;
+     if (!ctx_ || !cmd_)
+         return false;
+     // The previous frame must be finished before its command buffer (and the renderer's per-frame
+diff --git a/engine/render/src/vk/renderer.cpp b/engine/render/src/vk/renderer.cpp
+index 5746fb1..147a924 100644
+--- a/engine/render/src/vk/renderer.cpp
++++ b/engine/render/src/vk/renderer.cpp
+@@ -493,13 +493,15 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+                     const Vertex& c = frame.vertices[p.first + i + 2];
+                     // Strip joins repeat a vertex: those triangles have no area.
+                     if ((a.x == b.x && a.y == b.y) || (b.x == c.x && b.y == c.y) ||
+-                        (a.x == c.x && a.y == c.y))
++                        (a.x == c.x && a.y == c.y) || faces_away(frame, p, i))
+                         continue;
+                     items.push_back({&p, (a.z + b.z + c.z) * (1.0f / 3.0f), true, alpha_test,
+                                      p.first + i, 3u, (i & 1u) != 0});
+                 }
+                 continue;
+             }
++            if (blended && per_triangle && p.count == 3 && faces_away(frame, p, 0))
++                continue;
+             // Sort key (dreamcomp): the farthest point, as Flycast's sorter uses (minZ): a large
+             // strip reaching toward the camera must not be drawn over what lies in front of
+             // most of it.
+@@ -542,6 +544,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+                 t.y[i] = v.y;
+                 t.z[i] = v.z;
+             }
++            t.group = blend_group(item.poly->tsp);
+             triangles.push_back(t);
+             // The place in the list, not in the vertices: clipped pieces have theirs at the end.
+             const auto place = static_cast<std::uint32_t>(item.poly - translucent.data());
+diff --git a/engine/render/tests/test_display_list.cpp b/engine/render/tests/test_display_list.cpp
+index c9d2906..1743dd5 100644
+--- a/engine/render/tests/test_display_list.cpp
++++ b/engine/render/tests/test_display_list.cpp
+@@ -647,3 +647,68 @@ TEST_CASE("display list: far modifier-volume triangles are clipped in place, kee
+         }
+     }
+ }
++
++TEST_CASE("display list: a glow slanted through a wall is cut where they meet") {
++    using namespace dream::render;
++    Frame f;
++    // A translucent wall of two triangles, nearer towards the top, and an upright glow through it.
++    for (const auto& v : {Vertex{0, 0, 0.0012f}, Vertex{100, 0, 0.0012f}, Vertex{0, 100, 0.0010f},
++                          Vertex{100, 100, 0.0010f}, Vertex{20, 20, 0.0011f}, Vertex{80, 20, 0.0011f},
++                          Vertex{20, 80, 0.0011f}, Vertex{80, 80, 0.0011f}})
++        f.vertices.push_back(v);
++    f.vertices[4].u = f.vertices[6].u = 1.0f;
++    Polygon wall{}, glow{};
++    wall.count = glow.count = 4;
++    wall.tsp = 0x949024d2;
++    glow.first = 4;
++    glow.tsp = 0x849024d3;
++    f.lists[2] = {wall, glow};
++
++    Frame cut;
++    REQUIRE(split_crossing_polygons(f, cut));
++    CHECK(cut.lists[2].front().count == 4);  // the wall stays whole
++    double area = 0;
++    for (std::size_t i = 1; i < cut.lists[2].size(); ++i) {
++        const Polygon& p = cut.lists[2][i];
++        REQUIRE(p.count == 3);
++        CHECK(p.tsp == glow.tsp);
++        const Vertex* v = &cut.vertices[p.first];
++        area += 0.5 * ((v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y));
++        // Wholly above or below the line at y = 50, and textured as before.
++        const float top = std::min({v[0].y, v[1].y, v[2].y}), bottom = std::max({v[0].y, v[1].y, v[2].y});
++        CHECK((bottom <= 50.01f || top >= 49.99f));
++        for (int k = 0; k < 3; ++k)
++            CHECK(v[k].u == doctest::Approx((80.0f - v[k].x) / 60.0f).epsilon(0.001));
++    }
++    CHECK(std::abs(area) == doctest::Approx(3600.0));
++    Frame again;
++    CHECK_FALSE(split_crossing_polygons(cut, again));
++
++    // Just in front of the wall everywhere: nothing to cut.
++    for (std::size_t i = 4; i < 8; ++i)
++        f.vertices[i].z = 0.0013f;
++    CHECK_FALSE(split_crossing_polygons(f, again));
++}
++
++TEST_CASE("display list: a triangle that is culled is not cut and cuts nothing") {
++    using namespace dream::render;
++    Frame f;
++    for (const auto& v : {Vertex{0, 0, 0.0012f}, Vertex{100, 0, 0.0012f}, Vertex{0, 100, 0.0010f},
++                          Vertex{100, 100, 0.0010f}, Vertex{20, 20, 0.0011f}, Vertex{80, 20, 0.0011f},
++                          Vertex{20, 80, 0.0011f}, Vertex{80, 80, 0.0011f}})
++        f.vertices.push_back(v);
++    Polygon wall{}, glow{};
++    wall.count = glow.count = 4;
++    wall.tsp = 0x949024d2;
++    glow.first = 4;
++    glow.tsp = 0x849024d3;
++    for (const std::uint32_t mode : {0u, 1u, 2u, 3u}) {
++        wall.isp = mode << 27;
++        f.lists[2] = {wall, glow};
++        // The strip winds one way: both of its triangles are seen, or neither is.
++        CHECK(faces_away(f, wall, 0) == (mode == 3u));
++        CHECK(faces_away(f, wall, 1) == (mode == 3u));
++        Frame cut;
++        CHECK(split_crossing_polygons(f, cut) == (mode != 3u));
++    }
++}
+diff --git a/engine/render/tests/test_interpolate.cpp b/engine/render/tests/test_interpolate.cpp
+new file mode 100644
+index 0000000..4a08238
+--- /dev/null
++++ b/engine/render/tests/test_interpolate.cpp
+@@ -0,0 +1,123 @@
++// In-between frames: which strips of two frames belong together.
++#include "doctest.h"
++
++#include <vector>
++
++#include "dream/render/interpolate.h"
++
++using namespace dream::render;
++
++namespace {
++
++constexpr auto kOpaque = static_cast<unsigned>(ListType::Opaque);
++constexpr auto kTranslucent = static_cast<unsigned>(ListType::Translucent);
++constexpr std::uint32_t kTextured = 8;
++
++void add(Frame& f, unsigned list, float x, float y, std::uint32_t tcw, std::uint32_t tsp, float u) {
++    Polygon p{};
++    p.first = static_cast<std::uint32_t>(f.vertices.size());
++    p.count = 3;
++    p.pcw = tcw ? kTextured : 0;
++    p.tcw = tcw;
++    p.tsp = tsp;
++    for (int k = 0; k < 3; ++k) {
++        Vertex v{x + (k == 1 ? 8.0f : 0.0f), y + (k == 2 ? 8.0f : 0.0f), 0.001f};
++        v.u = u;
++        f.vertices.push_back(v);
++    }
++    f.lists[list].push_back(p);
++}
++
++// A figure of 100 plain and 40 textured triangles before a world of 60, all moved by `dx`.
++Frame scene(bool half_transparent, float dx) {
++    Frame f;
++    for (int i = 0; i < 100; ++i)
++        add(f, half_transparent ? kTranslucent : kOpaque, 300 + dx + i % 10, 200.0f + i / 10, 0,
++            half_transparent ? 0x94900000 : 0x20800000, 0);
++    for (int i = 0; i < 40; ++i)
++        add(f, kTranslucent, 300 + dx + i % 10, 200.0f + i / 10, 7, half_transparent ? 0x949024db : 0x3480245b,
++            static_cast<float>(i) / 64);
++    for (int i = 0; i < 60; ++i)
++        for (const unsigned list : {kOpaque, kTranslucent})
++            add(f, list, 10 + dx + 9 * i, 100.0f + 5 * i, 9, 0x20802449, static_cast<float>(i) / 64);
++    return f;
++}
++
++}  // namespace
++
++TEST_CASE("interpolate: a figure that blinks half transparent stays paired, and so does the world") {
++    std::vector<StripPair> pairs;
++    for (const bool first : {false, true}) {
++        const Frame older = scene(first, 0), newer = scene(!first, 10);
++        Frame out;
++        BlendStats stats;
++        REQUIRE(blend_frames(older, newer, {}, pairs, out, stats));
++        CHECK(stats.match.matched == 260);
++        CHECK_FALSE(stats.cut);
++        CHECK(stats.blended_strips == 260);
++        REQUIRE(out.vertices.size() == newer.vertices.size());
++        for (std::size_t i = 0; i < out.vertices.size(); ++i) {
++            CHECK(out.vertices[i].x == doctest::Approx(newer.vertices[i].x - 5));
++            CHECK(out.vertices[i].y == newer.vertices[i].y);
++        }
++        CHECK(out.lists[kOpaque].size() == newer.lists[kOpaque].size());
++    }
++}
++
++TEST_CASE("interpolate: a camera cut stays a cut") {
++    const Frame older = scene(false, 0), newer = scene(false, 200);
++    std::vector<StripPair> pairs;
++    Frame out;
++    BlendStats stats;
++    CHECK_FALSE(blend_frames(older, newer, {}, pairs, out, stats));
++    CHECK(stats.cut);
++    CHECK(out.vertices.front().x == newer.vertices.front().x);
++}
++
++TEST_CASE("interpolate: a few plain triangles in another list prove nothing") {
++    Frame older, newer;
++    for (int i = 0; i < 5; ++i) {
++        add(older, kOpaque, 100, 100, 0, 1, 0);
++        add(newer, kTranslucent, 110, 100, 0, 2, 0);
++    }
++    std::vector<StripPair> pairs;
++    CHECK(match_frames(older, newer, 8, pairs).matched == 0);
++}
++
++TEST_CASE("interpolate: a piece of the world that has just appeared moves with its neighbours") {
++    Frame older = scene(false, 0), newer = scene(false, 10);
++    const std::size_t from = newer.vertices.size();
++    const float x = 10 + 10 + 9 * 20, y = 100.0f + 5 * 20;  // where triangle 20 of the world begins
++    add(newer, kOpaque, x, y, 11, 0x20802449, 0);            // shares that corner
++    add(newer, kOpaque, x + 8, y, 12, 0x20802449, 0);        // shares one with the piece before
++    add(newer, kOpaque, x + 20, y + 13, 13, 0x20802449, 0);  // touches nothing
++    std::vector<StripPair> pairs;
++    Frame out;
++    BlendStats stats;
++    REQUIRE(blend_frames(older, newer, {}, pairs, out, stats));
++    CHECK(stats.carried_strips == 3);
++    CHECK(stats.unblended_share == 0.0f);
++    for (std::size_t i = from; i < newer.vertices.size(); ++i) {
++        CHECK(out.vertices[i].x == doctest::Approx(newer.vertices[i].x - 5));
++        CHECK(out.vertices[i].y == doctest::Approx(newer.vertices[i].y));
++    }
++}
++
++TEST_CASE("interpolate: large new pieces with nothing near still drop the frame, a new light does not") {
++    for (const bool light : {false, true}) {
++        const Frame older = scene(false, 0);
++        Frame newer = scene(false, 10);
++        add(newer, kTranslucent, 100, 400, 11, light ? 0x849024d3 : 0x94900000, 0);
++        for (int k = 0; k < 3; ++k) {
++            Vertex& v = newer.vertices[newer.vertices.size() - 3 + k];
++            v.z = 0.5f;  // far from the depth of everything else
++            v.x = k == 1 ? 600.0f : 100.0f;
++            v.y = k == 2 ? 470.0f : 300.0f;
++        }
++        std::vector<StripPair> pairs;
++        Frame out;
++        BlendStats stats;
++        CHECK(blend_frames(older, newer, {}, pairs, out, stats) == light);
++        CHECK(stats.torn == !light);
++    }
++}
+diff --git a/engine/render/tests/test_translucent_order.cpp b/engine/render/tests/test_translucent_order.cpp
+index 8be9aae..eb5ee66 100644
+--- a/engine/render/tests/test_translucent_order.cpp
++++ b/engine/render/tests/test_translucent_order.cpp
+@@ -71,3 +71,34 @@ TEST_CASE("triangles without area are left where they were") {
+     const auto near = tri(0, -5, 2, 10, -5, 2, 0, 10, 2), far = tri(0, -5, 1, 10, -5, 1, 0, 10, 1);
+     CHECK(order({near, line, far}).size() == 3);
+ }
++
++TEST_CASE("translucent order: blending that looks the same in either order is one group") {
++    using dream::render::blend_group;
++    CHECK(blend_group(0x849024d3) == 1);  // source alpha, one: a glow
++    CHECK(blend_group(0x24000000) == 1);  // one, one
++    CHECK(blend_group(0x94900000) == 0);  // source alpha, one minus source alpha: the usual one
++    CHECK(blend_group(0x0c9024d2) == 2);  // zero, one minus source colour: a shadow
++    CHECK(blend_group(0x04000000) == 0);  // zero, one: draws nothing
++    CHECK(blend_group(0x44000000) == 0);  // reads the picture, then adds
++}
++
++TEST_CASE("translucent order: sheets of one group do not use up the pairs of the others") {
++    SortTriangle sheet{{0, 100, 0}, {0, 0, 100}, {0.002f, 0.002f, 0.002f}};
++    sheet.group = 1;
++    std::vector<SortTriangle> t(50, sheet);
++    for (std::size_t i = 0; i < t.size(); ++i)
++        for (float& z : t[i].z)
++            z -= 1e-6f * static_cast<float>(i);  // nearest first
++    SortTriangle behind{{0, 100, 0}, {0, 0, 100}, {0.001f, 0.001f, 0.001f}};
++    t.push_back(behind);
++    std::vector<std::uint32_t> places(t.size());
++    for (std::uint32_t i = 0; i < places.size(); ++i)
++        places[i] = i;
++    const auto order = translucent_order(t, places, 60);  // 50 pairs that matter, 1225 that do not
++    CHECK(order.front() == 50);
++    for (std::uint32_t i = 0; i < 50; ++i)
++        CHECK(order[i + 1] == i);  // among themselves as given
++    for (auto& s : t)
++        s.group = 0;
++    CHECK(translucent_order(t, places, 60) == places);  // too many: as given
++}
+diff --git a/include/dreamcomp/port.h b/include/dreamcomp/port.h
+index 4aaa4ad..d1b89a3 100644
+--- a/include/dreamcomp/port.h
++++ b/include/dreamcomp/port.h
+@@ -19,6 +19,7 @@
+ namespace dream {
+ class StateIo;
+ class System;
++namespace render { struct Frame; }
+ }
+ 
+ namespace dreamcomp {
+@@ -129,6 +130,8 @@ struct PortInfo {
+ 
+     // Anything else the port wants each vblank (cheats, debug overlays...).
+     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
++    // Each display list before it is drawn, in the guest's 640x480: changes the picture, not the game.
++    void (*on_frame)(dream::render::Frame& frame) = nullptr;
+     // Going on where the player left (engine/runtime state.h): the loop in which the game waits for the next frame, as
+     // guest addresses [rest_lo, rest_hi). No function of the port may be running while the game waits there, unless
+     // the port calls the game last of all. 0: the game always starts from the beginning.
+@@ -146,6 +149,8 @@ Settings& settings();
+ // Whether the softened effects are in effect: the setting, or the console's sound while the
+ // original view is on.
+ bool soft_effects();
++// Whether the picture is to be the console's own: "Play all original", or the original view.
++bool original_picture();
+ 
+ struct RegisterPort {
+     explicit RegisterPort(const PortInfo& info);
+diff --git a/src/core.cpp b/src/core.cpp
+index ed24a00..9d4f25f 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -208,6 +208,7 @@ std::string in_effect(const std::string& key, const std::string& def) {
+ 
+ }  // namespace
+ bool soft_effects() { return in_effect("effects", "soft") == "soft"; }
++bool original_picture() { return play_original() || g_original_view.load(std::memory_order_relaxed); }
+ namespace {
+ 
+ int music_level() {
+@@ -764,6 +765,8 @@ public:
+     // player's overrides. While the F1 editor watches, every frame also leaves a snapshot of the
+     // HUD for it -- with a 4:3 picture too, where nothing is moved.
+     void on_frame(dream::render::Frame& frame) override {
++        if (g_port && g_port->on_frame)
++            g_port->on_frame(frame);
+ #ifdef DREAMCOMP_HAS_PRESENTER
+         if (g_port && g_port->look.subject)
+             dream::render::look_options().subject = g_port->look.subject();
+-- 
+2.54.0 (Apple Git-157)
+
