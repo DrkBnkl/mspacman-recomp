@@ -254,7 +254,7 @@ Menu Game, Jump (B), `src/jump.h`. Off by default, one player, not in the demo.
   Still harmful in the air: explosions, lightning from above (`0x8C09B214`), poison crates, falling fire of the last boss, the sea level.
 - Lava asks every frame for the path field she is on (`0x8C240578`), so landing in it still kills. A field counts from its middle to the
   middle of the next one: behind a lava field that was jumped over she is safe as soon as she is more than half a field (74) away.
-- How the hazards were found, 2026-12-31: a test build walked 7000 frames in each of 79 sections with damage switched off, 35 places
+- How the hazards were found, 2026-12-31: a test build walked 7000 frames in each of 79 sections (two of them empty) with damage switched off, 35 places
   fired, each was looked at. The same walk with constant jumping: no abort, 21 of the 24 listed places were passed in the air.
   Never seen, so left harmful: `0x8C0C4EB8`, `0x8C0D55BC`, `0x8C0C98C0`, `0x8C0E1820`.
 - Tested 2026-12-31 on the Mac: random walks in all 21 levels with constant jumping, ghosts switched off and the game's two random

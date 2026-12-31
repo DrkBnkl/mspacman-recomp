@@ -49,7 +49,7 @@ Ms. Pac-Man jumps when you press **B** (X on the keyboard). Off by default; swit
 - Holes and blocks stay in the way: she can only jump along paths.
 - For one player, and not in the boat level.
 
-Tested by a program that jumped its way through 79 sections of all levels, but played by hand only in small parts. If something
+Tested by a program that jumped its way through 77 sections of all levels, but played by hand only in small parts. If something
 odd happens, switch it off; it changes nothing in your saves.
 
 ### New ways to play
