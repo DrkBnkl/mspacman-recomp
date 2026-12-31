@@ -21,6 +21,8 @@
 #include "jump.h"
 #include "pacman_player.h"
 #include "random_levels.h"
+#include "read_ahead.h"
+#include "snow.h"
 
 namespace {
 
@@ -174,6 +176,10 @@ void on_vblank(dream::System& sys, dreamcomp::Settings& settings) {
     g_memory = &sys.memory;
     g_play_pacman = settings.get_bool("play_pacman", false);
     g_disc = sys.disc;
+    if (static bool started = false; !started && g_disc) {
+        started = true;
+        mspacman::read_ahead(g_disc->path());
+    }
     if (playing)
         g_pacman.change(m, g_disc, g_play_pacman);
     g_can_jump = settings.get_bool("jump", false);
@@ -347,6 +353,7 @@ const dreamcomp::PortInfo kInfo = [] {
             return;
         mspacman::upright_glows(frame, g_glow_camera);
         mspacman::lift_signs(frame);
+        mspacman::square_flakes(frame, g_squeeze);
     };
     p.rest_lo = 0x8C03B81A;  // wartet auf das naechste Bild, siehe wait_frame
     p.rest_hi = 0x8C03B840;

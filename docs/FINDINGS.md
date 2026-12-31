@@ -261,6 +261,15 @@ Menu Game, Jump (B), `src/jump.h`. Off by default, one player, not in the demo.
   With ghosts: 21 levels, no abort. The walks did not reach every corner; levels 6 and 11 hardly left the start.
 - The jump is not part of a saved state: after loading she stands on the ground.
 
+## Snow, and disc images on a network drive (2026-12-31)
+- Reported: falling snow looks odd. The game draws flakes on the screen, as untextured squares of exactly 2 x 2 pixels. Widescreen only
+  squeezes the world, so they became lying bars: 1.33 times too wide at 16:9, 1.75 at 21:9. `src/snow.h` narrows them in the finished picture.
+  Compared: square at 16:9 and 21:9, 4:3 bit-identical.
+- Reported: stutter on the Mac. The image was on a network drive (Wi-Fi): a read took 17 to 20 ms, up to 379 ms, and the game waits for it. In the same
+  3000 frames up to 15 came later than 20 ms, the worst after 731 ms; from the local disk 3 to 5, the worst after 80 ms.
+  `src/read_ahead.h` reads such a file once in the background (macOS only, 375 MB in 21 s). After that a read takes 0.1 ms.
+  In the first seconds, and if the system drops the cache, it can still stutter: a local copy is better.
+
 ## Pac-Man as the player character
 Menu Game, Play as Pac-Man, `src/pacman_player.h`. Switches at once, in both directions.
 - Models have two letters. Ms. Pac-Man is `MC` (entry 0300, always loaded, 212 points, 11 animations), Pac-Man is `PM`
