@@ -42,6 +42,18 @@
       "when": {"play_original": "false"}
     },
     {
+      "id": "jump",
+      "label": "Jump (B)",
+      "group": "Game",
+      "help": "Experimental: press B to jump over ghosts, animals, rolling rocks and lava tiles. One player only.",
+      "choices": [
+        {"label": "Off", "set": {"jump": "false"}},
+        {"label": "On", "set": {"jump": "true"}}
+      ],
+      "defaults": {"jump": "false"},
+      "when": {"play_original": "false"}
+    },
+    {
       "id": "random_levels",
       "label": "Random Levels",
       "group": "Game",

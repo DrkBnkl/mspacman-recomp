@@ -1,11 +1,12 @@
-# Status and findings (2026-12-30)
+# Status and findings (2026-12-31)
 
 ## Status
 - **macOS (M1):** runs. `scripts/build-mac.sh` creates `dist/Ms. Pac-Man Maze Madness.app`.
 - **Linux, Steam Deck** (2026-12-25): `scripts/build-linux.sh` creates the AppImage `dist/MsPacMan-Linux-x86_64.AppImage`, which needs glibc 2.36.
   Tested in an x86-64 Debian container (Rosetta, software Vulkan). An earlier version, still a folder, was played on a real Deck.
   Version 0.2.4 was measured on a real Deck in desktop mode, see "Steam Deck: measured", and then played there by hand without complaints.
-  Versions 0.3.0 and 0.3.1 were played there by hand too, without complaints.
+  Versions 0.3.0 and 0.3.1 were played there by hand too, without complaints. Of 0.4.0 only the first jump, over ghosts, was played there;
+  the final package was not.
 - **RecompLauncher** (2026-12-25): the packages contain `recomplauncher.json`. With `RECOMPLAUNCHER_DATA` set, settings, memory card,
   key bindings and graphics cache (`cache/`) go to that folder. The launcher writes `settings.ini` as `key=value`; the game reads it. A wrong
   disc ends with exit code 20 there, 3 otherwise. Checked by hand in the launcher's way, not with the launcher itself.

@@ -49,7 +49,7 @@ constexpr dreamcomp::PortInfo::Cheat kCheats[] = {
     {"assist_recover", "Energy recovers",
      "A help: lost energy comes back slowly while you play, one point about every second and a half."},
     {"jump", "Jump (B)",
-     "An extra: press B to jump over ghosts, animals, rolling rocks and lava tiles. Explosions still hurt, and in the air she cannot eat ghosts. One player only."},
+     "Experimental: press B to jump over ghosts, animals, rolling rocks and lava tiles. Explosions still hurt, and in the air she cannot eat ghosts. One player only."},
     {"cheat_energy", "Endless energy",
      "A cheat: hits no longer cost energy. Your score still counts and is saved as usual."},
     {"cheat_lives", "Endless lives",

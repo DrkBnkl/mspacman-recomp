@@ -9,6 +9,10 @@ widescreen, higher resolution, random mazes and more.
 > Without a disc image of the **USA Dreamcast version (T1404N)** the program does not start the game.
 > See [What you need](#what-you-need).
 
+> **New in 0.4.0: Ms. Pac-Man can jump!** Press B and she leaps over ghosts, animals, rolling rocks and lava tiles, a move
+> the original never had. It is **experimental and off by default**: switch it on in the menu (Esc) under Game, "Jump (B)".
+> See [Jumping](#jumping-experimental).
+
 - [What is new compared with the Dreamcast](#what-is-new-compared-with-the-dreamcast)
 - [What you need](#what-you-need)
 - [Installing and starting](#installing-and-starting)
@@ -35,6 +39,19 @@ F3 shows the original view while you play.
 - **Screen effects:** scanlines, VGA monitor, Trinitron, television, arcade, video cable, handheld, black and
   white; also curved glass and a TV or arcade cabinet frame.
 
+### Jumping (experimental)
+
+Ms. Pac-Man jumps when you press **B** (X on the keyboard). Off by default; switch it on in the menu under Game, "Jump (B)".
+
+- **Passes over** ghosts, animals and other creatures, rolling and falling rocks, lava tiles, sparks and fire jets. Dots are eaten in
+  the air as usual, ghosts are not.
+- **Still dangerous:** landing in lava, explosions, lightning from above, poison crates and the last boss.
+- Holes and blocks stay in the way: she can only jump along paths.
+- For one player, and not in the boat level.
+
+Tested by a program that jumped its way through 79 sections of all levels, but played by hand only in small parts. If something
+odd happens, switch it off; it changes nothing in your saves.
+
 ### New ways to play
 
 - **Random levels:** 12 variants with moved dots and closed paths. Every dot can still be reached.
@@ -44,11 +61,10 @@ F3 shows the original view while you play.
 
 ### Help and cheats
 
-- Jump with B: over ghosts, animals, rolling rocks and lava tiles, off by default, one player only
 - Half damage, or energy that slowly recovers
 - Endless energy, endless lives, all levels open
 
-These are off by default, as are the random levels, new mazes and Pac-Man.
+These are off by default, as are the jump, random levels, new mazes and Pac-Man.
 
 ### Sound
 
@@ -75,7 +91,7 @@ This project does not provide disc images and does not say where to get them. Pl
 | System | Requirements | Tested |
 |---|---|---|
 | **macOS** | Mac with Apple silicon (M1 or later), macOS 27.0 or later. No Intel Macs. | On an M1 |
-| **Steam Deck** | Nothing else | 0.3.1 played on a Deck; speed measured there with a recorded game (0.2.4) and in a level (0.3.1) |
+| **Steam Deck** | Nothing else | 0.3.1 and an earlier state of 0.4.0 played on a Deck; speed measured there with a recorded game (0.2.4) and in a level (0.3.1) |
 | **Linux** | 64-bit x86-64-v3 processor (with AVX2), Vulkan driver, glibc 2.36 or later (from about 2022) | Only in a container |
 | **Windows** | 64-bit Windows 10 version 1903 or later, processor with AVX2, graphics driver with Vulkan | Only under Wine, never on a real PC |
 
