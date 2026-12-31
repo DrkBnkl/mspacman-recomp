@@ -47,7 +47,7 @@ constexpr dreamcomp::PortInfo::Cheat kCheats[] = {
     {"assist_recover", "Energy recovers",
      "A help: lost energy comes back slowly while you play, one point about every second and a half."},
     {"jump", "Jump (B)",
-     "An extra: Ms. Pac-Man jumps when you press B and passes over ghosts. Traps still hurt, and in the air she cannot eat ghosts. One player only."},
+     "An extra: press B to jump over ghosts, animals, rolling rocks and lava tiles. Explosions still hurt, and in the air she cannot eat ghosts. One player only."},
     {"cheat_energy", "Endless energy",
      "A cheat: hits no longer cost energy. Your score still counts and is saved as usual."},
     {"cheat_lives", "Endless lives",
@@ -455,8 +455,13 @@ DC_HOOK_ENTRY(draw_objects) {
     return false;
 }
 DC_HOOK_ENTRY(ghost_touch) {
-    return !g_kept.inside && g_jump.above_ghosts();
+    return !g_kept.inside && g_jump.high();
 }
+// Jeder andere Schaden: ohne Richtung, mit Richtung, kurzer Treffer, Lava. Die Richtung ruft selbst den ersten auf.
+DC_HOOK_ENTRY(hurt) { return !g_kept.inside && g_jump.clears(m, c.pr); }
+DC_HOOK_ENTRY(hurt_from) { return !g_kept.inside && g_jump.clears(m, c.pr); }
+DC_HOOK_ENTRY(hurt_short) { return !g_kept.inside && g_jump.clears(m, c.pr); }
+DC_HOOK_ENTRY(hurt_lava) { return !g_kept.inside && g_jump.clears(m, c.pr); }
 DC_HOOK_ENTRY(play_move) {
     c.r[6] = g_jump.move(m, c.r[4], c.r[6]);
     return false;

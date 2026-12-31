@@ -246,7 +246,16 @@ Menu Game, Jump (B), `src/jump.h`. Off by default, one player, not in the demo.
 - Buttons held: `0x8C240668`, B = 2. States of the figure (`0x8C2404F8`): `0x8C0CDD40` standing, `0x8C0CE4C0` walking. Any other
   state (trampoline, hit, fall, scene) ends the jump, and the rest of the height sinks away in the picture only.
 - The pose is the trampoline's animation 3, put in at `0x8C0CCA80` and `0x8C0CCAE0`. Pac-Man has no such animation and just rises.
-- Above 60 units the ghost's touch (`0x8C0ECC60`, damage and eating alike) is left out. Traps still work. Dots are eaten in the air.
+- Above 60 units the ghost's touch (`0x8C0ECC60`, damage and eating alike) is left out. Dots are eaten in the air.
+- All other damage goes through `0x8C0CB1A0` (r4 = damage), called directly or through `0x8C0CAE40` (with a direction), `0x8C0CAE20`,
+  `0x8C0CB020` (kills) and `0x8C0CB040` (lava). The return address tells the hazard. `Jump::clears` lists the ones she passes over:
+  lava, rolling rocks, the chunks the yeti brings down, sparks and fireworks on the floor, slime, fire jets, and the animals and creatures.
+  Still harmful in the air: explosions, lightning from above (`0x8C09B214`), poison crates, falling fire of the last boss, the sea level.
+- Lava asks every frame for the path field she is on (`0x8C240578`), so landing in it still kills. A field counts from its middle to the
+  middle of the next one: behind a lava field that was jumped over she is safe as soon as she is more than half a field (74) away.
+- How the hazards were found, 2026-12-31: a test build walked 7000 frames in each of 79 sections with damage switched off, 35 places
+  fired, each was looked at. The same walk with constant jumping: no abort, 21 of the 24 listed places were passed in the air.
+  Never seen, so left harmful: `0x8C0C4EB8`, `0x8C0D55BC`, `0x8C0C98C0`, `0x8C0E1820`.
 - Tested 2026-12-31 on the Mac: random walks in all 21 levels with constant jumping, ghosts switched off and the game's two random
   numbers (`0x8C15F4A4`, `0x8C14B0A0`) set alike: position, state and energy equal the same run without the jump in every frame.
   With ghosts: 21 levels, no abort. The walks did not reach every corner; levels 6 and 11 hardly left the start.
