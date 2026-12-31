@@ -59,9 +59,9 @@ if [ ! -f "$disc" ]; then
   skip "Disc-Image \"$disc\": alle Spiellaeufe"
 else
   keys="start@1000,start@1150,start@1500,a@1700,a@1900,a@2100,a@2300,a@2500,a@2700,a@2900"
-  for ((f = 3440; f < frames; f += 24)); do keys+=",right@$f,a@$((f + 8)),down@$((f + 16))"; done
+  for ((f = 3440; f < frames; f += 24)); do keys+=",right@$f,b@$((f + 4)),a@$((f + 8)),down@$((f + 16))"; done
   : > "$out/standard.ini"; : > "$out/standard2.ini"; : > "$out/ohne.ini"
-  printf '%s\n' play_original=true random_levels=3 new_mazes=2 play_pacman=true assist_damage=true cheat_lives=true all_levels=true > "$out/original.ini"
+  printf '%s\n' play_original=true random_levels=3 new_mazes=2 play_pacman=true jump=true assist_damage=true cheat_lives=true all_levels=true > "$out/original.ini"
   printf '%s\n' aspect=original effects=original > "$out/vierdrei.ini"
   run() { # Name, Programm, Konfiguration, weitere Schalter
     "$2" --config "$3" --disc "$disc" --settings "$out/$1.ini" --vmu "$out/$1.vmu" --unthrottled --no-audio \

@@ -18,6 +18,7 @@
 #include "signs.h"
 #include "new_maze.h"
 #include "neighbours.h"
+#include "jump.h"
 #include "pacman_player.h"
 #include "random_levels.h"
 
@@ -45,6 +46,8 @@ constexpr dreamcomp::PortInfo::Cheat kCheats[] = {
      "A help: hits cost only half as much energy. Falls and other instant losses stay as they are."},
     {"assist_recover", "Energy recovers",
      "A help: lost energy comes back slowly while you play, one point about every second and a half."},
+    {"jump", "Jump (B)",
+     "An extra: Ms. Pac-Man jumps when you press B and passes over ghosts. Traps still hurt, and in the air she cannot eat ghosts. One player only."},
     {"cheat_energy", "Endless energy",
      "A cheat: hits no longer cost energy. Your score still counts and is saved as usual."},
     {"cheat_lives", "Endless lives",
@@ -141,6 +144,8 @@ std::uint32_t maze_room(dream::Memory& m, std::uint32_t at) {
 }
 
 mspacman::PacManPlayer g_pacman;
+mspacman::Jump g_jump;  // nicht im gesicherten Zustand: Nach dem Laden steht die Figur wieder.
+bool g_can_jump = false;
 bool g_play_pacman = false;
 dream::gdrom::Disc* g_disc = nullptr;
 
@@ -171,6 +176,7 @@ void on_vblank(dream::System& sys, dreamcomp::Settings& settings) {
     g_disc = sys.disc;
     if (playing)
         g_pacman.change(m, g_disc, g_play_pacman);
+    g_can_jump = settings.get_bool("jump", false);
     g_half_damage = settings.get_bool("assist_damage", false);
     recover_energy(m, playing, settings.get_bool("assist_recover", false));
     // Das Leben wird erst abgezogen, wenn die Figur nach dem Tod aus dem Level genommen ist.
@@ -294,6 +300,7 @@ void keep_state(dream::System& sys, dream::StateIo& io) {
     // Einstellungen: gelten bis zum naechsten on_vblank, das die jetzigen setzt.
     io(g_squeeze, g_fix_effects, g_half_damage, g_no_damage, g_all_levels, g_random, g_new, g_play_pacman);
     if (!io.saving()) {
+        g_jump.reset();
         g_travel.to = -1;
         g_travel.again = false;
         g_memory = &sys.memory;
@@ -431,6 +438,31 @@ DC_HOOK_ENTRY(load_area) {
 // Bewegt alle Figuren, einmal je Bild und nicht in der Pause.
 DC_HOOK_ENTRY(move_objects) {
     g_kept.moved = true;
+    if (!g_kept.inside)
+        g_jump.step(m, g_can_jump && m.read32(kTask) == kLevelTask && !m.read32(kDemo) && m.read16(kPlayers) == 1);
+    return false;
+}
+// Springen: src/jump.h.
+DC_HOOK_ENTRY(player_object) {
+    if (!g_kept.inside && c.r[5] == 9)  // Zeichnen
+        g_jump.raise(m);
+    return false;
+}
+// Kommt in 0x8C076B20 gleich nach dem Zeichnen der Spielfigur. (Ein Hook am Ende von player_object wird nicht gerufen.)
+DC_HOOK_ENTRY(draw_objects) {
+    if (!g_kept.inside)
+        g_jump.lower(m);
+    return false;
+}
+DC_HOOK_ENTRY(ghost_touch) {
+    return !g_kept.inside && g_jump.above_ghosts();
+}
+DC_HOOK_ENTRY(play_move) {
+    c.r[6] = g_jump.move(m, c.r[4], c.r[6]);
+    return false;
+}
+DC_HOOK_ENTRY(play_move_too) {
+    c.r[6] = g_jump.move(m, c.r[4], c.r[6]);
     return false;
 }
 // Zeichnet den eigenen Bereich. Vorher kommen auf demselben Weg die Kopien der Nachbarn.

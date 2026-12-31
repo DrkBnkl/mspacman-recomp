@@ -239,6 +239,19 @@ length of around 440 fields). Order:
 5. Ideas from Pac-Mania: jumping over ghosts at the press of a button, large scrolling mazes, later jumping ghosts.
    Open: whether the existing jump from the trampoline (animation 3) can be triggered freely.
 
+## Jump
+Menu Game, Jump (B), `src/jump.h`. Off by default, one player, not in the demo.
+- For the game she keeps walking on her path. Only while she is drawn (`0x8C0CCF20` with message 9) her height (object +32, counts
+  downwards) is raised; it is put back at `0x8C0766C0`, which follows at once. An exit hook on `0x8C0CCF20` never fired, reason unknown.
+- Buttons held: `0x8C240668`, B = 2. States of the figure (`0x8C2404F8`): `0x8C0CDD40` standing, `0x8C0CE4C0` walking. Any other
+  state (trampoline, hit, fall, scene) ends the jump, and the rest of the height sinks away in the picture only.
+- The pose is the trampoline's animation 3, put in at `0x8C0CCA80` and `0x8C0CCAE0`. Pac-Man has no such animation and just rises.
+- Above 60 units the ghost's touch (`0x8C0ECC60`, damage and eating alike) is left out. Traps still work. Dots are eaten in the air.
+- Tested 2026-12-31 on the Mac: random walks in all 21 levels with constant jumping, ghosts switched off and the game's two random
+  numbers (`0x8C15F4A4`, `0x8C14B0A0`) set alike: position, state and energy equal the same run without the jump in every frame.
+  With ghosts: 21 levels, no abort. The walks did not reach every corner; levels 6 and 11 hardly left the start.
+- The jump is not part of a saved state: after loading she stands on the ground.
+
 ## Pac-Man as the player character
 Menu Game, Play as Pac-Man, `src/pacman_player.h`. Switches at once, in both directions.
 - Models have two letters. Ms. Pac-Man is `MC` (entry 0300, always loaded, 212 points, 11 animations), Pac-Man is `PM`

@@ -44,6 +44,7 @@ F3 shows the original view while you play.
 
 ### Help and cheats
 
+- Jump with B: over the ghosts, off by default, one player only
 - Half damage, or energy that slowly recovers
 - Endless energy, endless lives, all levels open
 
