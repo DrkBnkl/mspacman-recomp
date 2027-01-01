@@ -1,0 +1,11 @@
+# Zum Bauen fuer die PS4 (siehe ps4/README.md): clang 21, OpenOrbis und seine Bibliotheken aus PacBrew, glslc fuer die Shader.
+FROM ubuntu:26.04
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl glslc rsync file binutils gcc g++ libc6-dev \
+      clang-21 libclang-rt-21-dev lld-21 llvm-21 cmake ninja-build meson pkg-config glslang-tools zlib1g-dev bison flex \
+      python3 python3-numpy python3-lz4 python3-pil python3-mako python3-yaml dotnet-sdk-10.0 mesa-vulkan-drivers libvulkan-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends pacman-package-manager libarchive-tools python3-venv python3-packaging xz-utils unzip zip libxml2-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN ln -sf /proc/self/mounts /etc/mtab && printf '[pacbrew]\nSigLevel = Optional TrustAll\nServer = https://pacman.mydedibox.fr/pacbrew/packages/\n' >> /etc/pacman.conf \
+    && pacman -Sy --noconfirm && pacman -S --noconfirm ps4-openorbis ps4-openorbis-portlibs \
+    && rm -rf /var/cache/pacman/pkg && ls /opt/pacbrew/ps4/openorbis /opt/pacbrew/ps4/openorbis/usr/lib > /dev/null

@@ -1,0 +1,504 @@
+From 6a923f0e411d17738de93d4aadabe2aae5182672 Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:15:12 +0100
+Subject: [PATCH 32/32] feat(aot): guest calls unwind by jumps, a console build
+ without a second process
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ engine/cmake/DreamAddGame.cmake               | 15 +++-
+ engine/jit/src/jit.cpp                        | 79 ++---------------
+ engine/runtime/CMakeLists.txt                 |  1 +
+ engine/runtime/boot/boot_main.cpp             |  6 ++
+ engine/runtime/include/dream/runtime/memory.h | 66 +++++++++++----
+ .../include/dream/runtime/sh4/abi_jump.h      | 36 ++++++++
+ engine/runtime/src/sh4/abi_jump.cpp           | 84 +++++++++++++++++++
+ src/core.cpp                                  | 16 ++--
+ src/frontend/overlay.cpp                      |  2 +
+ 9 files changed, 210 insertions(+), 95 deletions(-)
+ create mode 100644 engine/runtime/include/dream/runtime/sh4/abi_jump.h
+ create mode 100644 engine/runtime/src/sh4/abi_jump.cpp
+
+diff --git a/engine/cmake/DreamAddGame.cmake b/engine/cmake/DreamAddGame.cmake
+index d5d376a..2aea690 100644
+--- a/engine/cmake/DreamAddGame.cmake
++++ b/engine/cmake/DreamAddGame.cmake
+@@ -31,6 +31,14 @@ set(DREAM_GEN_SHARDS 1 CACHE STRING
+ set(DREAM_TRANSLATE_EXECUTABLE "" CACHE FILEPATH
+     "Host dream-translate to use instead of building one (cross-compiling)")
+ 
++# Off to compare every call against the interpreter (--replay-hooks), which needs its frames unwound.
++if(MSVC)
++  option(DREAM_GUEST_JUMPS "Task switches jump over the generated frames instead of unwinding them" OFF)
++else()
++  option(DREAM_GUEST_JUMPS "Task switches jump over the generated frames instead of unwinding them" ON)
++endif()
++set(DREAM_GAME_OPTIMIZATION "-O1" CACHE STRING "Optimisation of the generated game units")
++
+ function(dream_add_game id)
+   cmake_parse_arguments(ARG "BOOT_TEST" "TITLE" "" ${ARGN})
+   if(NOT ARG_TITLE)
+@@ -146,7 +154,12 @@ function(dream_add_game id)
+   if(_units AND NOT MSVC)
+     # Tens of megabytes of generated C++: keep the optimiser modest so the edit-build-run loop
+     # stays short.
+-    set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "-O1")
++    set(_options ${DREAM_GAME_OPTIMIZATION})
++    if(DREAM_GUEST_JUMPS)
++      target_compile_definitions(${id}_boot PRIVATE DREAM_GUEST_JUMPS)
++      list(APPEND _options -include dream/runtime/sh4/abi_jump.h)
++    endif()
++    set_source_files_properties(${_units} PROPERTIES COMPILE_OPTIONS "${_options}")
+   endif()
+ 
+   if(ARG_BOOT_TEST AND DREAM_DEV_INTERPRETER AND EXISTS ${_dir}/../${id}.chd)
+diff --git a/engine/jit/src/jit.cpp b/engine/jit/src/jit.cpp
+index db0da70..c832940 100644
+--- a/engine/jit/src/jit.cpp
++++ b/engine/jit/src/jit.cpp
+@@ -2,13 +2,12 @@
+ 
+ #include <chrono>
+ #include <cmath>
+-#include <csetjmp>
+ #include <cstddef>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ 
+-#include "dream/runtime/sh4/abi.h"
++#include "dream/runtime/sh4/abi_jump.h"
+ #include "dream/runtime/sh4/ops.h"
+ #include "dream/translator/game.h"
+ 
+@@ -38,68 +37,6 @@ std::vector<Hook>& hooks() {
+     return h;
+ }
+ 
+-// Non-local returns. The unwinder can pass generated frames (register_unwind), but looking up code that
+-// belongs to no loaded image is slow, and the guest switches tasks many times per frame. So the frames
+-// are jumped over: every call from the runtime into generated code goes through guard(), generated code
+-// that wants to leave jumps to the innermost one, which tells its caller. No host frame with a
+-// destructor may lie between the two; the helpers below that can end in a non-local return raised by the
+-// runtime catch it first (leaving()).
+-#ifdef _WIN32  // its longjmp would unwind the frames after all
+-using JumpBuffer = void* [5];
+-#define JIT_SETJMP(b) __builtin_setjmp(b)
+-#define JIT_LONGJMP(b) __builtin_longjmp(b, 1)
+-#else
+-using JumpBuffer = jmp_buf;
+-#define JIT_SETJMP(b) _setjmp(b)
+-#define JIT_LONGJMP(b) _longjmp(b, 1)
+-#endif
+-
+-struct Guard {
+-    JumpBuffer jump;
+-    std::uint32_t pc;
+-};
+-Guard* g_guard = nullptr;
+-
+-bool guard(void (*call)(void*), void* arg, std::uint32_t& pc) {
+-    Guard g;
+-    struct Restore {
+-        Guard* const outer = g_guard;
+-        ~Restore() { g_guard = outer; }
+-    } restore;
+-    if (JIT_SETJMP(g.jump) == 0) {
+-        g_guard = &g;
+-        call(arg);
+-        return true;
+-    }
+-    pc = g.pc;
+-    return false;
+-}
+-
+-[[noreturn]] void leave(std::uint32_t pc) {
+-    if (!g_guard)
+-        throw sh4::NonLocalReturn{pc};
+-    g_guard->pc = pc;
+-    JIT_LONGJMP(g_guard->jump);
+-}
+-
+-template <typename Call>
+-auto leaving(Call call) {
+-    std::uint32_t pc;
+-    try {
+-        return call();
+-    } catch (const sh4::NonLocalReturn& n) {
+-        pc = n.pc;
+-    }
+-    leave(pc);
+-}
+-
+-void call_from_generated(Ctx& c, Memory& m, std::uint32_t target) {
+-    if (sh4::GuestFn fn = sh4::find_function(target, &m))
+-        fn(c, m);
+-    else
+-        leaving([&] { sh4::call_indirect(c, m, target); });
+-}
+-
+ // What the generated text starts with. Ctx and FunctionEntry repeat the runtime's layouts.
+ constexpr char kPrelude[] = R"(
+ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long long u64;
+@@ -175,12 +112,12 @@ const Helper kHelpers[] = {
+     H(void, sq_flush, (Memory * m, u32 a), m->sq_flush(a)),
+     H(u64, read_pair, (Memory * m, u32 a), return sh4::read_pair(*m, a)),
+     H(void, write_pair, (Memory * m, u32 a, u64 v), sh4::write_pair(*m, a, v)),
+-    H(void, deliver_irq, (Ctx * c, Memory* m), leaving([&] { sh4::deliver_irq(*c, *m); })),
+-    H(void, resume_miss, (Ctx * c, Memory* m, u32 pc), leaving([&] { sh4::resume_miss(*c, *m, pc); })),
+-    H(void, nonlocal_return, (Ctx * c, Memory*, u32 pc), c->pc = pc; leave(pc)),
+-    H(void, call_indirect, (Ctx * c, Memory* m, u32 pc), call_from_generated(*c, *m, pc)),
+-    H(void, trapa, (Ctx * c, Memory* m, u32 imm), leaving([&] { sh4::trapa(*c, *m, imm); })),
+-    H(bool, rte, (Ctx * c, Memory* m), return leaving([&] { return sh4::rte(*c, *m); })),
++    H(void, deliver_irq, (Ctx * c, Memory* m), sh4::jump_deliver_irq(*c, *m)),
++    H(void, resume_miss, (Ctx * c, Memory* m, u32 pc), sh4::jump_resume_miss(*c, *m, pc)),
++    H(void, nonlocal_return, (Ctx * c, Memory* m, u32 pc), sh4::jump_nonlocal_return(*c, *m, pc)),
++    H(void, call_indirect, (Ctx * c, Memory* m, u32 pc), sh4::jump_call_indirect(*c, *m, pc)),
++    H(void, trapa, (Ctx * c, Memory* m, u32 imm), sh4::jump_trapa(*c, *m, imm)),
++    H(bool, rte, (Ctx * c, Memory* m), return sh4::jump_rte(*c, *m)),
+     H(void, unimplemented, (Ctx * c, u32 raw, u32 pc), sh4::unimplemented(*c, raw, pc)),
+     H(u32, addc, (Ctx * c, u32 a, u32 b), return sh4::addc(*c, a, b)),
+     H(u32, subc, (Ctx * c, u32 a, u32 b), return sh4::subc(*c, a, b)),
+@@ -342,7 +279,7 @@ bool prepare(const translator::GameConfig& cfg, const std::vector<u8>& boot, std
+ #ifndef _WIN32
+     register_unwind(tcc_get_symbol(s, "jit_begin"), tcc_get_symbol(s, "jit_end"));
+ #endif
+-    sh4::set_guest_guard(guard);
++    sh4::set_guest_guard(sh4::jump_guard);
+     for (std::size_t i = 0; i < units.size(); ++i) {
+         const void* t = tcc_get_symbol(s, ("jit_table_" + std::to_string(i)).c_str());
+         if (!t) {
+diff --git a/engine/runtime/CMakeLists.txt b/engine/runtime/CMakeLists.txt
+index 50bc4bf..889ca71 100644
+--- a/engine/runtime/CMakeLists.txt
++++ b/engine/runtime/CMakeLists.txt
+@@ -4,6 +4,7 @@
+ add_library(dream_runtime STATIC
+   src/fenv.cpp
+   src/sh4/abi_bare.cpp
++  src/sh4/abi_jump.cpp
+   src/sh4/fsca.cpp
+   src/mem/dc_memory.cpp
+   src/sched/scheduler.cpp
+diff --git a/engine/runtime/boot/boot_main.cpp b/engine/runtime/boot/boot_main.cpp
+index 23b97f7..966aa65 100644
+--- a/engine/runtime/boot/boot_main.cpp
++++ b/engine/runtime/boot/boot_main.cpp
+@@ -55,6 +55,10 @@
+ #include "dream/translator/config/game_config.h"
+ #ifdef DREAM_JIT
+ #include "dream/jit/jit.h"
++#elif defined(DREAM_GUEST_JUMPS)
++#undef DREAM_GUEST_JUMPS  // the names stay the runtime's own here
++#include "dream/runtime/sh4/abi_jump.h"
++#define DREAM_GUEST_JUMPS
+ #endif
+ #ifdef DREAM_WITH_AUDIO
+ #include "dream/audio/sink.h"
+@@ -2266,6 +2270,8 @@ int main(int argc, char** argv) {
+         std::fprintf(stderr, "translation: %s\n", err.c_str());
+         return 2;
+     }
++#elif defined(DREAM_GUEST_JUMPS)
++    dream::sh4::set_guest_guard(dream::sh4::jump_guard);
+ #endif
+     // dreamcomp: file-replacement mods. Applied after the boot file was read and verified, so
+     // the executable always comes from the disc this build was translated from.
+diff --git a/engine/runtime/include/dream/runtime/memory.h b/engine/runtime/include/dream/runtime/memory.h
+index 8aea540..5fb05d3 100644
+--- a/engine/runtime/include/dream/runtime/memory.h
++++ b/engine/runtime/include/dream/runtime/memory.h
+@@ -31,7 +31,7 @@ public:
+     // fight, 96 % of the stores that missed the RAM path -- and each went through the virtual slow
+     // path and the general address decoder to copy 4 bytes.
+     std::uint32_t* fast_sq = nullptr;
+-    // The same fast path for code translated at start (engine/jit): an access at `a` in main RAM's usual place
++    // The fast path most accesses take, also in code translated at start (engine/jit): an access at `a` in main RAM's usual place
+     // is `fast_base[a]` if a - 0x8C000000 is below the limit. One comparison answers both "is it RAM" and "is the
+     // fast path on" (else the limit is 0). The last bytes of RAM take the slow path, so no size has to be looked at.
+     static constexpr std::uint32_t kFastLimit = 0x01000000u - 7;
+@@ -43,23 +43,15 @@ public:
+         return (a & 0x1C000000u) == 0x0C000000u && a < 0xE0000000u;
+     }
+ 
+-    std::uint8_t read8(std::uint32_t a) {
+-        if (fast_ram && is_ram(a))
+-            return fast_ram[a & 0x00FFFFFFu];
+-        return read8_slow(a);
+-    }
+-    std::uint16_t read16(std::uint32_t a) { return fast_load<std::uint16_t>(a, &Memory::read16_slow); }
+-    std::uint32_t read32(std::uint32_t a) { return fast_load<std::uint32_t>(a, &Memory::read32_slow); }
+-    std::uint64_t read64(std::uint32_t a) { return fast_load<std::uint64_t>(a, &Memory::read64_slow); }
+-    void write8(std::uint32_t a, std::uint8_t v) {
+-        if (fast_stores && is_ram(a))
+-            fast_ram[a & 0x00FFFFFFu] = v;
+-        else
+-            write8_slow(a, v);
+-    }
+-    void write16(std::uint32_t a, std::uint16_t v) { fast_store(a, v, &Memory::write16_slow); }
+-    void write32(std::uint32_t a, std::uint32_t v) { fast_store(a, v, &Memory::write32_slow); }
+-    void write64(std::uint32_t a, std::uint64_t v) { fast_store(a, v, &Memory::write64_slow); }
++    // One comparison first (fast_read_limit); every other address, out of line, as before.
++    std::uint8_t read8(std::uint32_t a) { return near(a, fast_read_limit) ? at<std::uint8_t>(a) : read8_far(a); }
++    std::uint16_t read16(std::uint32_t a) { return near(a, fast_read_limit) ? at<std::uint16_t>(a) : read16_far(a); }
++    std::uint32_t read32(std::uint32_t a) { return near(a, fast_read_limit) ? at<std::uint32_t>(a) : read32_far(a); }
++    std::uint64_t read64(std::uint32_t a) { return near(a, fast_read_limit) ? at<std::uint64_t>(a) : read64_far(a); }
++    void write8(std::uint32_t a, std::uint8_t v) { near(a, fast_write_limit) ? put(a, v) : write8_far(a, v); }
++    void write16(std::uint32_t a, std::uint16_t v) { near(a, fast_write_limit) ? put(a, v) : write16_far(a, v); }
++    void write32(std::uint32_t a, std::uint32_t v) { near(a, fast_write_limit) ? put(a, v) : write32_far(a, v); }
++    void write64(std::uint32_t a, std::uint64_t v) { near(a, fast_write_limit) ? put(a, v) : write64_far(a, v); }
+ 
+     virtual std::uint8_t read8_slow(std::uint32_t addr) = 0;
+     virtual std::uint16_t read16_slow(std::uint32_t addr) = 0;
+@@ -74,6 +66,44 @@ public:
+     virtual void sq_flush(std::uint32_t addr) = 0;
+ 
+ private:
++#if defined(__GNUC__)
++#define DREAM_NEAR(x) __builtin_expect(!!(x), 1)
++#define DREAM_FAR [[gnu::noinline]]
++#else
++#define DREAM_NEAR(x) (x)
++#define DREAM_FAR
++#endif
++    static bool near(std::uint32_t a, std::uint32_t limit) noexcept { return DREAM_NEAR(a - 0x8C000000u < limit); }
++    template <typename T>
++    T at(std::uint32_t a) const noexcept {
++        T v;
++        std::memcpy(&v, reinterpret_cast<const void*>(fast_base + a), sizeof(T));
++        return v;
++    }
++    template <typename T>
++    void put(std::uint32_t a, T v) const noexcept {
++        std::memcpy(reinterpret_cast<void*>(fast_base + a), &v, sizeof(T));
++    }
++    DREAM_FAR std::uint8_t read8_far(std::uint32_t a) {
++        if (fast_ram && is_ram(a))
++            return fast_ram[a & 0x00FFFFFFu];
++        return read8_slow(a);
++    }
++    DREAM_FAR std::uint16_t read16_far(std::uint32_t a) { return fast_load<std::uint16_t>(a, &Memory::read16_slow); }
++    DREAM_FAR std::uint32_t read32_far(std::uint32_t a) { return fast_load<std::uint32_t>(a, &Memory::read32_slow); }
++    DREAM_FAR std::uint64_t read64_far(std::uint32_t a) { return fast_load<std::uint64_t>(a, &Memory::read64_slow); }
++    DREAM_FAR void write8_far(std::uint32_t a, std::uint8_t v) {
++        if (fast_stores && is_ram(a))
++            fast_ram[a & 0x00FFFFFFu] = v;
++        else
++            write8_slow(a, v);
++    }
++    DREAM_FAR void write16_far(std::uint32_t a, std::uint16_t v) { fast_store(a, v, &Memory::write16_slow); }
++    DREAM_FAR void write32_far(std::uint32_t a, std::uint32_t v) { fast_store(a, v, &Memory::write32_slow); }
++    DREAM_FAR void write64_far(std::uint32_t a, std::uint64_t v) { fast_store(a, v, &Memory::write64_slow); }
++#undef DREAM_NEAR
++#undef DREAM_FAR
++
+     // An access that would run past the end of RAM (an unaligned word at the last byte) takes the
+     // slow path, which knows what the hardware does there.
+     template <typename T>
+diff --git a/engine/runtime/include/dream/runtime/sh4/abi_jump.h b/engine/runtime/include/dream/runtime/sh4/abi_jump.h
+new file mode 100644
+index 0000000..da344e9
+--- /dev/null
++++ b/engine/runtime/include/dream/runtime/sh4/abi_jump.h
+@@ -0,0 +1,36 @@
++// Non-local returns that jump over the generated frames instead of unwinding them. Throwing is correct but
++// slow (every generated frame is looked up and unwound), and a game that switches tasks many times a frame
++// spent more time there than in its own code.
++//
++// Every call from the runtime into generated code goes through jump_guard() (set_guest_guard); generated code
++// that wants to leave jumps to the innermost one, which tells its caller. No host frame with a destructor may
++// lie between the two: generated code therefore calls the runtime through the jump_* functions below, which
++// catch a non-local return raised inside the runtime and turn it into a jump.
++//
++// Used by start-time translation (engine/jit), and by code translated at build time when it is compiled with
++// DREAM_GUEST_JUMPS and this header included first (cmake/DreamAddGame.cmake).
++#pragma once
++
++#include "dream/runtime/sh4/abi.h"
++
++namespace dream::sh4 {
++
++bool jump_guard(void (*call)(void*), void* arg, std::uint32_t& pc);
++
++[[noreturn]] void jump_nonlocal_return(Ctx& c, ::dream::Memory& m, std::uint32_t pc);
++void jump_call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target);
++void jump_deliver_irq(Ctx& c, ::dream::Memory& m);
++void jump_resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc);
++void jump_trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm);
++bool jump_rte(Ctx& c, ::dream::Memory& m);
++
++}  // namespace dream::sh4
++
++#ifdef DREAM_GUEST_JUMPS
++#define nonlocal_return jump_nonlocal_return
++#define call_indirect jump_call_indirect
++#define deliver_irq jump_deliver_irq
++#define resume_miss jump_resume_miss
++#define trapa jump_trapa
++#define rte jump_rte
++#endif
+diff --git a/engine/runtime/src/sh4/abi_jump.cpp b/engine/runtime/src/sh4/abi_jump.cpp
+new file mode 100644
+index 0000000..bc2108e
+--- /dev/null
++++ b/engine/runtime/src/sh4/abi_jump.cpp
+@@ -0,0 +1,84 @@
++#include "dream/runtime/sh4/abi_jump.h"
++
++#include <csetjmp>
++
++
++namespace dream::sh4 {
++namespace {
++
++#if defined(_WIN32) || defined(__ORBIS__)
++// Windows' longjmp would unwind the frames after all; the PS4's (FreeBSD) saves the floating-point mode too.
++using JumpBuffer = void* [5];
++#define GUEST_SETJMP(b) __builtin_setjmp(b)
++#define GUEST_LONGJMP(b) __builtin_longjmp(b, 1)
++#else
++using JumpBuffer = jmp_buf;
++#define GUEST_SETJMP(b) _setjmp(b)
++#define GUEST_LONGJMP(b) _longjmp(b, 1)
++#endif
++
++struct Guard {
++    JumpBuffer jump;
++    std::uint32_t pc;
++};
++Guard* g_guard = nullptr;
++
++[[noreturn]] void leave(std::uint32_t pc) {
++    if (!g_guard)
++        throw NonLocalReturn{pc};
++    g_guard->pc = pc;
++    GUEST_LONGJMP(g_guard->jump);
++}
++
++template <typename Call>
++auto leaving(Call call) {
++    std::uint32_t pc;
++    try {
++        return call();
++    } catch (const NonLocalReturn& n) {
++        pc = n.pc;
++    }
++    leave(pc);
++}
++
++}  // namespace
++
++bool jump_guard(void (*call)(void*), void* arg, std::uint32_t& pc) {
++    Guard g;
++    struct Restore {
++        Guard* const outer = g_guard;
++        ~Restore() { g_guard = outer; }
++    } restore;
++    if (GUEST_SETJMP(g.jump) == 0) {
++        g_guard = &g;
++        call(arg);
++        return true;
++    }
++    pc = g.pc;
++    return false;
++}
++
++void jump_nonlocal_return(Ctx& c, ::dream::Memory&, std::uint32_t pc) {
++    c.pc = pc;
++    leave(pc);
++}
++void jump_call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
++    if (GuestFn fn = find_function(target, &m))
++        fn(c, m);
++    else
++        leaving([&] { call_indirect(c, m, target); });
++}
++void jump_deliver_irq(Ctx& c, ::dream::Memory& m) {
++    leaving([&] { deliver_irq(c, m); });
++}
++void jump_resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
++    leaving([&] { resume_miss(c, m, pc); });
++}
++void jump_trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
++    leaving([&] { trapa(c, m, imm); });
++}
++bool jump_rte(Ctx& c, ::dream::Memory& m) {
++    return leaving([&] { return rte(c, m); });
++}
++
++}  // namespace dream::sh4
+diff --git a/src/core.cpp b/src/core.cpp
+index 9d4f25f..36e3d62 100644
+--- a/src/core.cpp
++++ b/src/core.cpp
+@@ -39,7 +39,7 @@
+ #include "dreamcomp/settings.h"
+ 
+ #include "dreamcomp/frontend.h"
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(DREAMCOMP_CONSOLE)
+ #include <sched.h>
+ #include <sys/resource.h>
+ #ifdef __APPLE__
+@@ -91,8 +91,11 @@ std::string version_line() {
+ 
+ // The highest render scale (dreamcomp): the PS5's GPU memory and output go no further than 5x
+ // (above it, corruption and crashes); a settings file asking for more is held to it.
+-// The default is the PS5's 4K output from 5x (2400 lines); the desktop's stays 2x.
+-#ifdef DREAMCOMP_CONSOLE
++// The default is the PS5's 4K output from 5x (2400 lines); the desktop's stays 2x. The PS4 shows 1080 lines.
++#if defined(__ORBIS__)
++constexpr int kMaxScale = 4;
++constexpr int kDefaultScale = 2;
++#elif defined(DREAMCOMP_CONSOLE)
+ constexpr int kMaxScale = 5;
+ constexpr int kDefaultScale = 5;
+ #else
+@@ -128,7 +131,8 @@ std::filesystem::path exe_file(const std::string& argv0) {
+ 
+ // Behind everything else that runs, the game this one was started from above all.
+ void step_back() {
+-#ifdef _WIN32
++#ifdef DREAMCOMP_CONSOLE  // no second process there
++#elif defined(_WIN32)
+     SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
+ #else
+     if (setpriority(PRIO_PROCESS, 0, 19) != 0)
+@@ -946,6 +950,7 @@ public:
+             oc.exe_dir = exe_dir_;
+             oc.version = version_line();
+             oc.states = states_dir();
++#ifndef DREAMCOMP_CONSOLE  // a second process takes the pictures: not on a console
+             if (g_port && g_port->level_shown && !oc.states.empty() && !disc_path_.empty())
+                 oc.picture_run = [this](const std::filesystem::path& dir, const std::filesystem::path& state) {
+                     const auto u8 = [](const std::filesystem::path& p) {
+@@ -957,11 +962,12 @@ public:
+                                                     "--unthrottled", "--no-audio", "--set", "aspect=16:9", "--max-seconds", "900",
+                                                     "--level-pictures", u8(dir)};
+                 };
++#endif
+ #ifdef DREAMCOMP_CONSOLE
+             // A console title (DREAMCOMP_CONSOLE, set by the platform's build): no windows, no
+             // desktop programs, no quitting from the menu.
+             oc.can_window = oc.can_open_external = oc.can_quit = oc.keyboard = false;
+-            oc.playstation = true;  // the one console port there is: the PS5's
++            oc.playstation = true;  // the console ports are the PS4's and the PS5's
+             oc.max_scale = kMaxScale;
+             oc.default_scale = kDefaultScale;
+ #endif
+diff --git a/src/frontend/overlay.cpp b/src/frontend/overlay.cpp
+index 7308e17..d0a4cf6 100644
+--- a/src/frontend/overlay.cpp
++++ b/src/frontend/overlay.cpp
+@@ -215,6 +215,8 @@ struct Overlay::Impl {
+         const bool ok = call && process && call(process) >= 0;
+         if (process)
+             CloseHandle(process);
++#elif defined(DREAMCOMP_CONSOLE)
++        const bool ok = false;  // there is no second process
+ #else
+         const bool ok = ::kill(static_cast<pid_t>(pid), hold ? SIGSTOP : SIGCONT) == 0;
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,235 @@
+From 9156cece31730e937fb5797ac1c9fefcc10cc13f Mon Sep 17 00:00:00 2001
+From: DrkBnkl <260687316+DrkBnkl@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:15:11 +0100
+Subject: [PATCH 31/32] feat(menu): the symbols of the controller in use,
+ Nintendo's A confirms
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/frontend/menu_ui.cpp | 122 ++++++++++++++++++++++++---------------
+ src/frontend/menu_ui.h   |   9 ++-
+ 2 files changed, 84 insertions(+), 47 deletions(-)
+
+diff --git a/src/frontend/menu_ui.cpp b/src/frontend/menu_ui.cpp
+index 556cb54..ce1d36c 100644
+--- a/src/frontend/menu_ui.cpp
++++ b/src/frontend/menu_ui.cpp
+@@ -5,6 +5,7 @@
+ #include <SDL3/SDL.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <cctype>
+ #include <cmath>
+ #include <ctime>
+@@ -37,19 +38,13 @@ constexpr int kControlsTab = 4;
+ 
+ // PromptFont code points, the same table RecompFrontend uses (recompinput/src/input_types.cpp):
+ // Xbox-style face buttons, whatever the pad.
+-constexpr const char* kGlyphA = "\xE2\x86\xA7";      // U+21A7
+-constexpr const char* kGlyphB = "\xE2\x86\xA6";      // U+21A6
+-constexpr const char* kGlyphX = "\xE2\x86\xA4";      // U+21A4
+-constexpr const char* kGlyphY = "\xE2\x86\xA5";      // U+21A5
+-constexpr const char* kGlyphLB = "\xE2\x86\x98";     // U+2198
+-constexpr const char* kGlyphRB = "\xE2\x86\x99";     // U+2199
+-// PlayStation's (dreamcomp): Cross, Circle, Square, Triangle, L1, R1
+-constexpr const char* kGlyphCross = "\xE2\x87\xA3";   // U+21E3
+-constexpr const char* kGlyphCircle = "\xE2\x87\xA2";  // U+21E2
+-constexpr const char* kGlyphSquare = "\xE2\x87\xA0";    // U+21E0
+-constexpr const char* kGlyphTriangle = "\xE2\x87\xA1";  // U+21E1
+-constexpr const char* kGlyphL1 = "\xE2\x86\xB0";      // U+21B0
+-constexpr const char* kGlyphR1 = "\xE2\x86\xB1";      // U+21B1
++// One row per Pads value (menu_ui.h): south, east, west, north, left and right shoulder, left and
++// right trigger, back, start. Nintendo's letters sit elsewhere; the Deck has Xbox letters and L1..R2.
++constexpr char32_t kPadGlyphs[4][10] = {
++    {0x21D3, 0x21D2, 0x21D0, 0x21D1, 0x2198, 0x2199, 0x2196, 0x2197, 0x21FA, 0x21FB},
++    {0x21E3, 0x21E2, 0x21E0, 0x21E1, 0x21B0, 0x21B1, 0x21B2, 0x21B3, 0x21E6, 0x21E8},
++    {0x21D2, 0x21D3, 0x21D1, 0x21D0, 0x219C, 0x219D, 0x219A, 0x219B, 0x21FD, 0x21FE},
++    {0x21D3, 0x21D2, 0x21D0, 0x21D1, 0x21B0, 0x21B1, 0x21B2, 0x21B3, 0x21FA, 0x21FB}};
+ constexpr const char* kGlyphEnter = "\xE2\x90\xAE";  // U+242E
+ constexpr const char* kGlyphEsc = "\xE2\x90\xAF";    // U+242F
+ constexpr const char* kCheck = "\xE2\x9C\x93";
+@@ -131,8 +126,8 @@ constexpr char32_t kIconCross = 0x2717;       // PF_ICON_CROSS
+ 
+ // A binding as PromptFont glyphs (RecompFrontend's table), or "" when PromptFont has no glyph
+ // for it; the caller then shows the name as text.
+-std::string binding_glyph(const dream::render::Binding& b, bool ps = false,
+-                          bool back_is_touchpad = false) {
++// `pad` is a row of kPadGlyphs, the one the controller in use calls for (dreamcomp).
++std::string pad_binding_glyph(const dream::render::Binding& b, const char32_t* pad) {
+     using dream::render::BindSource;
+     const std::string& n = b.code;
+     if (b.source == BindSource::Key) {
+@@ -169,27 +164,17 @@ std::string binding_glyph(const dream::render::Binding& b, bool ps = false,
+             return "R" + utf8(0x2429);
+         return {};
+     }
+-    if (b.source == BindSource::Button && ps) {
+-        // PlayStation glyphs (dreamcomp): Cross, Circle, Square, Triangle, L1, R1, Options; Back
+-        // is Create, or the touch pad where the platform reports its click as Back (the PS5's).
+-        static const std::pair<const char*, char32_t> ps_buttons[] = {
+-            {"a", 0x21E3}, {"b", 0x21E2}, {"x", 0x21E0}, {"y", 0x21E1},
+-            {"leftshoulder", 0x21B0}, {"rightshoulder", 0x21B1}, {"start", 0x21E8}};
+-        for (const auto& [name, cp] : ps_buttons)
+-            if (n == name)
+-                return utf8(cp);
+-        if (n == "back")
+-            return utf8(back_is_touchpad ? 0x21E7 : 0x21E6);
+-    }
+-    if (b.source == BindSource::Axis && ps && (n == "lefttrigger" || n == "righttrigger") &&
+-        b.sign >= 0)
+-        return utf8(n == "lefttrigger" ? 0x21B2 : 0x21B3);  // L2, R2
++    static const char* const of_pad[] = {"a", "b", "x", "y", "leftshoulder", "rightshoulder",
++                                         "lefttrigger", "righttrigger", "back", "start"};
++    if (b.source == BindSource::Button || (b.source == BindSource::Axis && b.sign >= 0))
++        for (unsigned i = 0; i < 10; ++i)
++            if (n == of_pad[i])
++                return utf8(pad[i]);
+     if (b.source == BindSource::Button) {
+         static const std::pair<const char*, char32_t> buttons[] = {
+-            {"a", 0x21A7},           {"b", 0x21A6},          {"x", 0x21A4},
+-            {"y", 0x21A5},           {"back", 0x21FA},       {"guide", 0x21F9},
+-            {"start", 0x21FB},       {"leftstick", 0x21BA},  {"rightstick", 0x21BB},
+-            {"leftshoulder", 0x2198}, {"rightshoulder", 0x2199}, {"dpup", 0x219F},
++            {"guide", 0x21F9},
++            {"leftstick", 0x21BA},  {"rightstick", 0x21BB},
++            {"dpup", 0x219F},
+             {"dpdown", 0x21A1},      {"dpleft", 0x219E},     {"dpright", 0x21A0},
+             {"misc1", 0x21E5},       {"paddle1", 0x2276},    {"paddle2", 0x2277},
+             {"paddle3", 0x2278},     {"paddle4", 0x2279},    {"touchpad", 0x21E7}};
+@@ -1018,7 +1003,7 @@ std::string MenuUi::controls_mappings() {
+             if (rec)
+                 inner = "<span class=\"brec\"></span>";
+             else if (b.bound()) {
+-                const std::string g = binding_glyph(b, ps_glyphs(), !cfg_.keyboard);
++                const std::string g = binding_glyph(b);
+                 inner = g.empty() ? "<span class=\"btext\">" + esc(b.label()) + "</span>"
+                                   : "<span class=\"bglyph\">" + g + "</span>";
+             }
+@@ -1406,8 +1391,8 @@ std::string MenuUi::page_panel() {
+         // What applies to the card in focus: card_hints() shows it.
+         s += "<span id=\"h-act\">" + glyph(has_pad() ? glyph_a() : kGlyphEnter) +
+              "<span id=\"h-what\" class=\"hint-text\">Load</span></span><span id=\"h-over\">" +
+-             (has_pad() ? glyph(ps_glyphs() ? kGlyphSquare : kGlyphX) : keycap("S")) + hint("Save over") +
+-             "</span><span id=\"h-del\">" + (has_pad() ? glyph(ps_glyphs() ? kGlyphTriangle : kGlyphY) : keycap("Del")) +
++             (has_pad() ? glyph(glyph_x()) : keycap("S")) + hint("Save over") +
++             "</span><span id=\"h-del\">" + (has_pad() ? glyph(glyph_y()) : keycap("Del")) +
+              hint("Delete") + "</span>";
+     } else
+         s += keycap("\xE2\x86\x91") + keycap("\xE2\x86\x93") + hint("Choose") +
+@@ -2027,10 +2012,37 @@ void MenuUi::navigate(Rml::Element* focus, Rml::Input::KeyIdentifier key) {
+ 
+ // ---- input --------------------------------------------------------------------------------------
+ 
+-const char* MenuUi::glyph_a() const { return ps_glyphs() ? kGlyphCross : kGlyphA; }
+-const char* MenuUi::glyph_b() const { return ps_glyphs() ? kGlyphCircle : kGlyphB; }
+-const char* MenuUi::glyph_lb() const { return ps_glyphs() ? kGlyphL1 : kGlyphLB; }
+-const char* MenuUi::glyph_rb() const { return ps_glyphs() ? kGlyphR1 : kGlyphRB; }
++namespace {
++const char* pad_glyph(unsigned row, unsigned i) {
++    static const auto table = [] {
++        std::array<std::array<std::string, 10>, 4> t;
++        for (unsigned r = 0; r < 4; ++r)
++            for (unsigned c = 0; c < 10; ++c) t[r][c] = utf8(kPadGlyphs[r][c]);
++        return t;
++    }();
++    return table[row][i].c_str();
++}
++}  // namespace
++
++// Nintendo's A, on the right, confirms and B goes back; everywhere else the lower button confirms.
++const char* MenuUi::glyph_a() const {
++    return pad_glyph(static_cast<unsigned>(glyphs()), glyphs() == Pads::Nintendo ? 1 : 0);
++}
++const char* MenuUi::glyph_b() const {
++    return pad_glyph(static_cast<unsigned>(glyphs()), glyphs() == Pads::Nintendo ? 0 : 1);
++}
++const char* MenuUi::glyph_x() const { return pad_glyph(static_cast<unsigned>(glyphs()), 2); }
++const char* MenuUi::glyph_y() const { return pad_glyph(static_cast<unsigned>(glyphs()), 3); }
++const char* MenuUi::glyph_lb() const { return pad_glyph(static_cast<unsigned>(glyphs()), 4); }
++const char* MenuUi::glyph_rb() const { return pad_glyph(static_cast<unsigned>(glyphs()), 5); }
++
++std::string MenuUi::binding_glyph(const dream::render::Binding& b) const {
++    char32_t row[10];
++    std::copy_n(kPadGlyphs[static_cast<unsigned>(glyphs())], 10, row);
++    if (!cfg_.keyboard)
++        row[8] = 0x21E7;  // the consoles report the touch pad's click as Back
++    return pad_binding_glyph(b, row);
++}
+ 
+ void MenuUi::refresh_pads() {
+     std::vector<std::string> names;
+@@ -2047,8 +2059,17 @@ void MenuUi::refresh_pads() {
+             names[p] = n && *n ? n : "Controller";
+             if (i == 0) {
+                 const SDL_GamepadType t = SDL_GetGamepadTypeForID(ids[i]);
+-                ps_pad_ = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 ||
+-                          t == SDL_GAMEPAD_TYPE_PS5;
++                pads_kind_ = Pads::Xbox;
++                if (t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 ||
++                    t == SDL_GAMEPAD_TYPE_PS5)
++                    pads_kind_ = Pads::PlayStation;
++                else if (t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
++                         t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
++                         t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
++                         t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR)
++                    pads_kind_ = Pads::Nintendo;
++                else if (SDL_GetGamepadVendorForID(ids[i]) == 0x28DE)  // Valve, also Steam Input's
++                    pads_kind_ = Pads::Deck;
+             }
+         }
+         SDL_free(ids);
+@@ -2057,6 +2078,12 @@ void MenuUi::refresh_pads() {
+ }
+ 
+ void MenuUi::set_pads(std::vector<std::string> names) {
++    // Test aid, next to DREAMCOMP_LAUNCHER_PADS: a row of kPadGlyphs whatever is plugged in.
++    if (const char* k = std::getenv("DREAMCOMP_PAD_GLYPHS"); k && *k >= '0' && *k <= '3') {
++        pads_kind_ = static_cast<Pads>(*k - '0');
++        if (names.empty())
++            names.emplace_back("Controller");
++    }
+     pads_ = std::move(names);
+     dirty_ = true;
+ }
+@@ -2137,8 +2164,13 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
+         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: pad_dir(Rml::Input::KI_DOWN); break;
+         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: pad_dir(Rml::Input::KI_LEFT); break;
+         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: pad_dir(Rml::Input::KI_RIGHT); break;
+-        case SDL_GAMEPAD_BUTTON_SOUTH: key(Rml::Input::KI_RETURN); break;
+-        case SDL_GAMEPAD_BUTTON_EAST: back(); break;
++        case SDL_GAMEPAD_BUTTON_SOUTH:
++        case SDL_GAMEPAD_BUTTON_EAST:
++            if ((ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) == (glyphs() == Pads::Nintendo))
++                key(Rml::Input::KI_RETURN);
++            else
++                back();
++            break;
+         case SDL_GAMEPAD_BUTTON_WEST: card_action("ask-save"); break;
+         case SDL_GAMEPAD_BUTTON_NORTH: card_action("ask-delete"); break;
+         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: set_tab(tab_ - 1); break;
+diff --git a/src/frontend/menu_ui.h b/src/frontend/menu_ui.h
+index 37fdeb9..960ae78 100644
+--- a/src/frontend/menu_ui.h
++++ b/src/frontend/menu_ui.h
+@@ -231,10 +231,15 @@ private:
+     bool bindings_loaded_ = false;
+     int ctl_view_ = 0;    // 0 player cards, 1 mappings
+     int ctl_device_ = 1;  // 0 keyboard, 1 controller
+-    bool ps_pad_ = false;  // the first pad is a PlayStation one (dreamcomp)
++    // Whose symbols the menus show: the first pad's (dreamcomp).
++    enum class Pads { Xbox, PlayStation, Nintendo, Deck };
++    Pads pads_kind_ = Pads::Xbox;
+     // Pad hints: with a pad connected, or always where there is no keyboard (a console).
+     bool has_pad() const { return !pads_.empty() || !cfg_.keyboard; }
+-    bool ps_glyphs() const { return cfg_.playstation || ps_pad_; }
++    Pads glyphs() const { return cfg_.playstation ? Pads::PlayStation : pads_kind_; }
++    std::string binding_glyph(const dream::render::Binding& b) const;
++    const char* glyph_x() const;
++    const char* glyph_y() const;
+     const char* glyph_a() const;
+     const char* glyph_b() const;
+     const char* glyph_lb() const;
+-- 
+2.54.0 (Apple Git-157)
+

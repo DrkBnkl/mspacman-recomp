@@ -166,7 +166,8 @@ Test results and open points in detail: [docs/FINDINGS.md](docs/FINDINGS.md).
 ## Controls
 
 Keyboard: arrow keys, Z X A S = A B X Y, Enter = Start, Esc = menu, F3 = original view, F10 = frame rate.
-Controllers work too.
+Controllers work too. The menu shows the symbols of the controller in use (Xbox, PlayStation, Nintendo, Steam Deck).
+On PlayStation controllers pressing the touchpad also opens the menu.
 
 Multiplayer, up to four players on one computer: every player needs a controller, in the order they are connected. The keyboard
 and the first controller both play player 1. A controller that loses its connection gets its player back when it reconnects.
@@ -209,7 +210,7 @@ Building needs no disc, and the built programs contain no game code or game data
    Python 3 and Git are needed too.
 
 2. Fetch the engine. This clones dreamcomp into `dreamcomp/` at commit
-   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 30 patches from `patches/`, fetches the C
+   `7b1ed596a0d3b23c616ef621de9981a12bad1d18`, applies the 32 patches from `patches/`, fetches the C
    compiler [TinyCC](https://github.com/TinyCC/tinycc) that is built into the program, and builds a shared
    libchdr, which the disc tools for development use:
 
@@ -232,6 +233,12 @@ For development, `scripts/extract-disc.sh IMAGE.chd` unpacks your disc to `game/
 CMake translates the game from there at build time instead. Such a program contains game code: do not distribute it.
 
 `extracted/`, `gen/`, `build*/`, `dist/` and disc images are in `.gitignore`. Keep them out of Git.
+
+### PlayStation 4
+
+[ps4/README.md](ps4/README.md) (in German) describes how to build a package from your own disc for a PS4 that runs homebrew. There the game
+is translated while building, because the console runs no code made at run time. The package contains the game: do not
+distribute it. Not yet tested on a console.
 
 ### Copying to a Steam Deck
 

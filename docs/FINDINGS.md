@@ -524,3 +524,13 @@ computes correctly; the flaw is in the original code of the Dreamcast version:
 - 40 computed jumps have no recognized jump table. The built-in interpreter runs targets in them;
   frequent ones are listed under `[functions] extra`. `scripts/merge-suggestions.py` adds new ones.
 - Debian's SDL3 is tightly bound to libsndio, which does not exist on SteamOS. That is why the container builds SDL itself.
+
+## PlayStation 4
+
+The PS4 package is built with `DREAM_JIT=OFF`: the game is translated to C++ while building. Calls between translated
+functions used to unwind with C++ exceptions. Now a jump guard (`abi_jump.h`) does it. On an M1, 5,000 frames take
+4.2 to 4.4 s this way and 7.4 s with the built-in compiler.
+
+With the settings of the PS4 build (`-O2`, `DREAMCOMP_CONSOLE`, run on the Mac), 6,000 frames give the same checksums
+as the normal version. Package structure and signatures were checked with PkgTool. **Nothing has been run on a console yet:**
+graphics driver, sound, controller and speed there are untested.
